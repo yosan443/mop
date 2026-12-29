@@ -1,0 +1,152 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v1.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  build-packages:
+    name: Build ${{ matrix.arch }} packages
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # x86_64 hosted runner
+          - runner: ubuntu-24.04
+            arch: amd64
+          # arm64 hosted runner (public repositories only)
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+      - name: Verify Tag And Versions
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ "${RELEASE_TAG}" != "v${VERSION}" ]; then
+            echo "::error::Release tag '${RELEASE_TAG}' does not match workspace version v${VERSION}"
+            exit 1
+          fi
+          for manifest in plugins/*/plugin.toml; do
+            PLUGIN_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "${manifest}" | head -n 1)"
+            if [ "${PLUGIN_VERSION}" != "${VERSION}" ]; then
+              echo "::error::${manifest} version '${PLUGIN_VERSION}' does not match workspace version '${VERSION}'"
+              exit 1
+            fi
+          done
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsystemd-dev libarchive-dev libvips-dev ffmpeg libsqlite3-dev
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install pnpm
+        run: npm install -g pnpm
+
+      - name: Build Web Frontend
+        run: |
+          cd web
+          pnpm approve-builds --all || true
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Build Release Binaries
+        run: |
+          cargo build --release \
+            -p mop-cli \
+            -p mop-plugin-manga \
+            -p mop-plugin-video \
+            -p mop-plugin-download \
+            -p mop-plugin-torrent \
+            -p mop-plugin-hello
+
+      - name: Build Packages
+        env:
+          SKIP_WEB: "true"
+          SKIP_BUILD: "true"
+        run: |
+          bash ./scripts/build-deb.sh
+          bash ./scripts/build-tarball.sh
+
+      - name: Run Package Smoke Test
+        run: bash ./scripts/smoke-test-package.sh
+
+      - name: Collect Release Assets
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          cp target/deb/*.deb release-assets/
+          cp target/tarball/*.tar.gz release-assets/
+          (cd release-assets && sha256sum *.deb *.tar.gz > "SHA256SUMS-${ARCH}.txt")
+          ls -lh release-assets
+
+      - name: Upload Release Assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ matrix.arch }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-packages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          fetch-depth: 0
+
+      - name: Download Release Assets
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: release-assets-*
+          merge-multiple: true
+
+      - name: Create Or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -lh release-assets
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" release-assets/* --clobber
+          else
+            gh release create "${RELEASE_TAG}" release-assets/* \
+              --title "mop ${RELEASE_TAG}" \
+              --generate-notes \
+              --verify-tag
+          fi

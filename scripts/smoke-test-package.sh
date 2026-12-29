@@ -7,7 +7,7 @@ TARGET_DEB_DIR="${ROOT_DIR}/target/deb"
 echo "=== Starting Smoke Test for mop Debian Packages ==="
 
 # Check packages exist
-MOP_DEB="$(ls "${TARGET_DEB_DIR}"/mop_*_*.deb 2>/dev/null | head -n 1 || true)"
+MOP_DEB="$(ls "${TARGET_DEB_DIR}"/mop_[0-9]*_*.deb 2>/dev/null | head -n 1 || true)"
 MANGA_DEB="$(ls "${TARGET_DEB_DIR}"/mop-plugin-manga_*_*.deb 2>/dev/null | head -n 1 || true)"
 VIDEO_DEB="$(ls "${TARGET_DEB_DIR}"/mop-plugin-video_*_*.deb 2>/dev/null | head -n 1 || true)"
 DOWNLOAD_DEB="$(ls "${TARGET_DEB_DIR}"/mop-plugin-download_*_*.deb 2>/dev/null | head -n 1 || true)"
