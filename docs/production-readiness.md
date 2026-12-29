@@ -2,7 +2,7 @@
 
 最終更新: 2026-12-29
 
-本文書は、**mop v1.0.0 + M7 (Operability) + 追加プラグイン (`mop.download` / `mop.torrent`)** を実稼働させる前に残っている作業を整理したチェックリストです。完了した項目にはチェックを入れ、未実施・未検証の項目は実稼働前に必ず解消してください。
+本文書は、**mop v1.1.0 (M7 Operability + 追加プラグイン `mop.download` / `mop.torrent` を含む)** を実稼働させる前に残っている作業を整理したチェックリストです。完了した項目にはチェックを入れ、未実施・未検証の項目は実稼働前に必ず解消してください。
 
 ---
 
@@ -10,7 +10,7 @@
 
 ### 実装済み
 
-- v1.0.0 の M1〜M6（systemd / Docker / Compose 監視、認証・RBAC、ジョブ、プラグイン基盤、バックアップ/リストア、Web UI、パッケージ）
+- v1.0.0 の M1〜M6（systemd / Docker / Compose 監視、認証・RBAC、ジョブ、プラグイン基盤、バックアップ/リストア、Web UI、パッケージ）と、v1.1.0 の M7・追加プラグイン
 - M7 (Operability): 初回自動承認（trusted ID + provenance 検証）、設定スキーマフォーム、ランタイム状態 RPC、`publish_dir`、通知 webhook (ntfy outbox)
 - 追加プラグイン:
   - `mop.download`: HTTP/HTTPS URL ダウンローダー（ジョブ `download.url`）
@@ -60,8 +60,11 @@ rustc/cargo 1.101.0、Node 20.20.2、pnpm 12.31.0、systemd 259.9 の環境で�
   - `mop.download` / `mop.torrent`
   - パッケージ・CI・E2E・ドキュメント
 - [x] `.kilo/kilo.json` などローカル環境固有ファイルをコミットから除外 (削除 + `.kilo/` を `.gitignore` に追加)
-- [ ] バージョンを決定（現状 `1.0.0` のままか、M7 を含む v2 として bump するか）
-- [ ] リリースタグ作成と配布物の生成
+- [x] バージョンを `1.1.0` に決定（M7・追加プラグインを含むマイナーアップデートとして bump。`Cargo.toml` の workspace version と各 `plugin.toml` を同期）
+- [x] リリースワークフロー `.github/workflows/release.yml` を追加
+  - タグ `v*` の push（または手動実行）で `ubuntu-24.04` (amd64) と `ubuntu-24.04-arm` (arm64) の runner 上でリリースビルド、`.deb` 5 種、tarball、`SHA256SUMS-<arch>.txt` を生成し、パッケージのスモークテスト通過後に GitHub Release へ添付
+  - `build-deb.sh` / `build-tarball.sh` の既定バージョンは `Cargo.toml` から自動取得するように変更
+- [ ] リリースタグ `v1.1.0` の作成と配布物の公開
 - [ ] GitHub Actions の全ジョブ成功を確認
   - `rust-checks`（fmt / clippy / test）
   - `web-checks`（typecheck / build）
@@ -80,6 +83,9 @@ rustc/cargo 1.101.0、Node 20.20.2、pnpm 12.31.0、systemd 259.9 の環境で�
   - `mop` postinst / install.sh の `chown -R mop:mop /var/lib/mop` を廃止し、`/var/lib/mop/plugins` は `0755 root:root` のまま維持 (provenance 検証の `root_owner=0` と一致させる)。`/var/lib/mop/backups`・`/var/log/mop` のみ非再帰で `mop:mop 0750`
   - `deploy/deb/postinst` (旧経路) も同じ方針に揃えた
 - [x] `scripts/build-deb.sh` / `scripts/build-tarball.sh` / `deploy/deb/postinst` の構文チェック (`bash -n`) とパッケージ再生成・スモークテスト (下記 2.6)
+- [x] README が参照していたルートの `config.toml.example` を追加（SPEC §6 の全設定キーと通知・Docker のコメント例を含む）
+- [x] ネイティブ collector 初期化失敗時の黙った fake backend フォールバックを廃止し、`--fake-backend` / `resources.fake` を明示しない限り起動エラーにする (`crates/mop-cli/src/main.rs`)
+- [x] `scripts/smoke-test-package.sh` の `mop` パッケージ検出グロブを `mop_[0-9]*_*.deb` に修正（ロケールによって `mop-plugin-*` を誤検出しないようにする）
 - [ ] 旧インストールからのアップグレード実機確認 (`/var/lib/mop` が `0750 mop:mop` だった環境で postinst 後に `0711` へ戻るか、既存プラグインデータが保持されるか)
 
 ### 2.3 クリーンな Linux 実機検証（VM またはコンテナ）
@@ -147,6 +153,7 @@ Ubuntu 24.04 / Debian 12 のクリーン環境で以下を確認する。
 - [ ] systemd allowlist（対象 unit と `allow_actions`）の設定
 - [ ] Docker / Compose の allowlist と `mop.managed=true` ラベル付与
 - [ ] 設定値の検証とデーモン再起動
+- [ ] Docker コンテナを管理する場合、`mop` ユーザーを `docker` グループに追加するか rootless Docker の `DOCKER_HOST` を systemd drop-in で指定する（手順は `docs/deployment-and-operations.md` §3.1.1。インストーラーは自動付与しない）
 
 ### 3.2 polkit ルールの再生成
 

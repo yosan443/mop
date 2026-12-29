@@ -169,9 +169,25 @@ cargo build --release
 
 ## 実行方法
 
+### リリース成果物からのインストール (推奨)
+
+[GitHub Releases](https://github.com/yosan443/mop/releases) から最新版の `.deb` パッケージまたは tarball を取得します。`amd64` (x86_64) と `arm64` (aarch64) の成果物と `SHA256SUMS-<arch>.txt` が添付されます。
+
+```bash
+# 例: amd64 ホスト
+sudo dpkg -i mop_<version>_amd64.deb \
+            mop-plugin-manga_<version>_amd64.deb \
+            mop-plugin-video_<version>_amd64.deb \
+            mop-plugin-download_<version>_amd64.deb \
+            mop-plugin-torrent_<version>_amd64.deb
+sudo systemctl enable --now mop.service
+```
+
+手順の詳細、Docker ソケットへの権限設定、バックアップ・アップグレード方法は [docs/deployment-and-operations.md](docs/deployment-and-operations.md) を参照してください。
+
 ### 開発環境での実行
 ```bash
-# サンプル設定から config.toml を準備
+# サンプル設定から config.toml を準備 (DB やプラグインディレクトリは環境に合わせて編集)
 cp config.toml.example config.toml
 
 # サーバー起動 (デフォルト: http://127.0.0.1:8787)

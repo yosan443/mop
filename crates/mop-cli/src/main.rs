@@ -7,7 +7,7 @@ use mop_watch::{CompositeCollector, FakeResourceCollector, ResourceCollector};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 mod backup;
 
@@ -276,8 +276,11 @@ async fn run_server(config: Config) -> Result<(), AppError> {
         match CompositeCollector::new(config.resources.clone()).await {
             Ok(c) => Arc::new(c),
             Err(e) => {
-                warn!("Failed to initialize native CompositeCollector ({e}); falling back to FakeResourceCollector");
-                Arc::new(FakeResourceCollector::new())
+                // Never silently downgrade a production server to the mock
+                // backend; --fake-backend / resources.fake is the only way to
+                // opt into fake data.
+                error!("Failed to initialize native resource collector: {e}");
+                return Err(e);
             }
         }
     };

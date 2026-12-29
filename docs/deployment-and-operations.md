@@ -21,6 +21,25 @@
 
 ## 2. インストール手順
 
+### リリース成果物の取得
+
+GitHub Releases (`https://github.com/yosan443/mop/releases`) から最新版を取得します。
+各リリースには `amd64` (x86_64) と `arm64` (aarch64) 向けの成果物が添付されます。
+
+- `mop_<version>_<arch>.deb` / `mop-plugin-manga_<version>_<arch>.deb` / `mop-plugin-video_<version>_<arch>.deb` / `mop-plugin-download_<version>_<arch>.deb` / `mop-plugin-torrent_<version>_<arch>.deb`
+- `mop-<version>-linux-<x86_64|aarch64>.tar.gz`
+- `SHA256SUMS-<amd64|arm64>.txt`
+
+```bash
+# 例: amd64 ホスト (arm64 ホストでは amd64 を arm64、x86_64 を aarch64 に読み替え)
+VERSION=1.1.0
+curl -fsSLO "https://github.com/yosan443/mop/releases/download/v${VERSION}/SHA256SUMS-amd64.txt"
+sha256sum -c SHA256SUMS-amd64.txt
+```
+
+リリース成果物は GitHub Actions の `Release` ワークフローがタグ `v*` の push で
+両アーキテクチャ向けにビルドし、パッケージのスモークテスト通過後に公開します。
+
 ### A. Debian / Ubuntu パッケージ (.deb) によるインストール (推奨)
 
 配布されている `.deb` パッケージを使用してインストールします。
@@ -31,11 +50,11 @@ sudo apt-get update
 sudo apt-get install -y systemd policykit-1 libsqlite3-0
 
 # mop 本体および推奨プラグインのインストール
-sudo dpkg -i mop_1.0.0_amd64.deb \
-            mop-plugin-manga_1.0.0_amd64.deb \
-            mop-plugin-video_1.0.0_amd64.deb \
-            mop-plugin-download_1.0.0_amd64.deb \
-            mop-plugin-torrent_1.0.0_amd64.deb
+sudo dpkg -i mop_1.1.0_amd64.deb \
+            mop-plugin-manga_1.1.0_amd64.deb \
+            mop-plugin-video_1.1.0_amd64.deb \
+            mop-plugin-download_1.1.0_amd64.deb \
+            mop-plugin-torrent_1.1.0_amd64.deb
 
 # 依存関係が不足している場合の修復
 sudo apt-get install -f
@@ -59,8 +78,8 @@ sudo apt-get install -f
 パッケージマネージャを使用しない環境では、スタンドアロン tarball を利用します。
 
 ```bash
-tar -xzf mop-1.0.0-linux-x86_64.tar.gz
-cd mop-1.0.0-linux-x86_64
+tar -xzf mop-1.1.0-linux-x86_64.tar.gz
+cd mop-1.1.0-linux-x86_64
 
 # インストーラを実行 (root 権限)
 sudo ./install.sh
@@ -105,6 +124,36 @@ allow_actions = ["start", "stop", "restart"]
 # topic = "mop"
 # bearer_file = "/etc/mop/webhook-token"
 ```
+
+### 3.1.1 Docker コンテナを管理する場合の権限設定
+
+mop デーモンは非 root ユーザー `mop` で動作し、Docker Engine API (`bollard`) で
+`/var/run/docker.sock` に接続します。既定のパーミッションでは `mop` ユーザーに
+アクセス権がないため、Docker 連携を使う場合は次のいずれかを設定してください。
+Docker 連携が不要な場合 (systemd のみ管理する場合) は設定不要です。
+
+1. `docker` グループに追加する (root 相当の権限を与える点に注意):
+
+```bash
+sudo usermod -aG docker mop
+sudo systemctl restart mop.service
+```
+
+2. rootless Docker のソケットを使う:
+
+```bash
+sudo systemctl edit mop.service
+```
+
+```ini
+[Service]
+Environment=DOCKER_HOST=unix:///run/user/1000/docker.sock
+```
+
+(例: rootless Docker を実行しているユーザーの UID が 1000 の場合)
+
+インストーラーは `docker` グループへの追加を自動では行いません。Docker ソケットに
+接続できない場合、Docker リソースは表示されませんがデーモン自体は起動します。
 
 ### 3.2 サービスの起動
 
@@ -208,7 +257,7 @@ sudo systemctl start mop.service
 ### アップグレード
 ```bash
 # 新バージョンのパッケージを適用
-sudo dpkg -i mop_1.0.0_amd64.deb mop-plugin-manga_1.0.0_amd64.deb
+sudo dpkg -i mop_1.1.0_amd64.deb mop-plugin-manga_1.1.0_amd64.deb
 
 # データベースマイグレーションは起動時に自動適用されます
 sudo systemctl restart mop.service
@@ -218,7 +267,7 @@ sudo systemctl restart mop.service
 旧バージョンのパッケージを再インストールし、アップグレード直前に作成したバックアップからリストアします。
 ```bash
 sudo systemctl stop mop.service
-sudo dpkg -i mop_1.0.0_amd64.deb
+sudo dpkg -i mop_1.1.0_amd64.deb
 sudo mop restore /var/lib/mop/backups/pre-upgrade-backup.tar.zst
 sudo systemctl start mop.service
 ```
@@ -240,7 +289,7 @@ sudo rm -rf /var/lib/mop
 
 ### スタンドアロン tarball
 ```bash
-cd mop-1.0.0-linux-x86_64
+cd mop-1.1.0-linux-x86_64
 sudo ./uninstall.sh
 ```
 
