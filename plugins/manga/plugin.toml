@@ -1,6 +1,6 @@
 id = "mop.manga"
 name = "Manga Conversion"
-version = "1.1.2"
+version = "1.1.3"
 api_version = "1"
 description = "Archive to WebP CBZ converter and directory watcher"
 

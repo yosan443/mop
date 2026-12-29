@@ -623,7 +623,7 @@ async fn handle_torrents_action(
                 .get("delete_files")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            manager::remove_torrent(&session, &cfg, id, delete_files).await
+            manager::remove_torrent(&session, &cfg, &state.allowed_root, id, delete_files).await
         }
     };
     match result {

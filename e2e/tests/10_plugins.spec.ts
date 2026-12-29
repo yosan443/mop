@@ -74,7 +74,7 @@ test.describe('M7 Plugin Lifecycle: Auto-start, Schema Form Settings, and Consen
     const pluginCard = page.locator('#plugin-card-mop-hello');
     await expect(pluginCard).toBeVisible({ timeout: 15000 });
     await expect(pluginCard).toContainText('Hello Plugin');
-    await expect(pluginCard).toContainText('v1.1.2');
+    await expect(pluginCard).toContainText('v1.1.3');
 
     // Auto-start: no consent modal / enable button needed for first-party plugins
     await waitPluginRunning(page, 'mop.hello');

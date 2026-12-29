@@ -907,7 +907,10 @@ v1.0.0 後の追加機能。§13・§19 のプラグイン分離、capability �
     クエリ値を除去して返す。
   - `torrents.pause` / `torrents.resume` / `torrents.remove` — `{ id }`。
     `remove` は `delete_files` (既定 false)。true の場合は対象ファイルの全パスが
-    canonical 化後に `download_dir` 配下であることを検証し、外なら拒否する。
+    canonical 化後に現在の `download_dir` 配下、または設定変更前の既定出力先
+    (`<managed_root>/output`) 配下であることを検証し、外なら拒否する。旧既定出力先は
+    symlink ではなく `managed_root` 内の実ディレクトリである場合のみ許可し、他の任意の
+    旧 `output_folder` は許可しない。
 - 再起動時は `state_dir` からセッションを復元する。`shutdown` で graceful に停止する。
   Session 初期化に失敗してもプラグインプロセスは落ちず、`doctor` と RPC エラーで報告する。
   `doctor` はディレクトリのレイアウト・書き込みプローブ・セッション・トランスポート

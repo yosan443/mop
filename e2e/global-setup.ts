@@ -19,31 +19,31 @@ const PLUGINS: PluginSpec[] = [
     id: 'mop.hello',
     crateName: 'mop-plugin-hello',
     sourceDir: 'plugins/hello',
-    version: '1.1.2',
+    version: '1.1.3',
   },
   {
     id: 'mop.manga',
     crateName: 'mop-plugin-manga',
     sourceDir: 'plugins/manga',
-    version: '1.1.2',
+    version: '1.1.3',
   },
   {
     id: 'mop.video',
     crateName: 'mop-plugin-video',
     sourceDir: 'plugins/video',
-    version: '1.1.2',
+    version: '1.1.3',
   },
   {
     id: 'mop.download',
     crateName: 'mop-plugin-download',
     sourceDir: 'plugins/download',
-    version: '1.1.2',
+    version: '1.1.3',
   },
   {
     id: 'mop.torrent',
     crateName: 'mop-plugin-torrent',
     sourceDir: 'plugins/torrent',
-    version: '1.1.2',
+    version: '1.1.3',
   },
 ];
 

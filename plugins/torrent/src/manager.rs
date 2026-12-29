@@ -403,11 +403,12 @@ pub async fn resume_torrent(
 pub async fn remove_torrent(
     session: &Arc<Session>,
     cfg: &TorrentConfig,
+    managed_root: &Path,
     id: TorrentIdOrHash,
     delete_files: bool,
 ) -> Result<(), TorrentError> {
     if delete_files {
-        verify_torrent_files_removable(session, cfg, id)?;
+        verify_torrent_files_removable(session, cfg, managed_root, id)?;
     }
     let api = Api::new(session.clone(), None);
     if delete_files {
@@ -422,33 +423,95 @@ pub async fn remove_torrent(
     Ok(())
 }
 
-fn verify_torrent_files_removable(
-    session: &Arc<Session>,
+fn allowed_removal_roots(
     cfg: &TorrentConfig,
-    id: TorrentIdOrHash,
-) -> Result<(), TorrentError> {
-    let handle = session
-        .get(id)
-        .ok_or_else(|| TorrentError::InvalidParams(format!("torrent '{id}' not found")))?;
+    managed_root: &Path,
+) -> Result<Vec<PathBuf>, TorrentError> {
     let download_dir = cfg.download_dir.canonicalize().map_err(|e| {
         TorrentError::PathVerification(format!(
             "cannot canonicalize download_dir {}: {e}",
             cfg.download_dir.display()
         ))
     })?;
+    let root_canon = managed_root.canonicalize().map_err(|e| {
+        TorrentError::PathVerification(format!(
+            "cannot canonicalize managed root {}: {e}",
+            managed_root.display()
+        ))
+    })?;
+
+    let mut roots = vec![download_dir];
+    // Torrents added before download_dir was customized are persisted with
+    // the old managed default output folder. That one legacy root remains
+    // removable, but only when it is a real directory inside managed_root.
+    let legacy = managed_root.join("output");
+    if let Ok(meta) = std::fs::symlink_metadata(&legacy) {
+        if !meta.file_type().is_symlink() && meta.is_dir() {
+            if let Ok(canon) = legacy.canonicalize() {
+                if canon.starts_with(&root_canon) && !roots.contains(&canon) {
+                    roots.push(canon);
+                }
+            }
+        }
+    }
+    Ok(roots)
+}
+
+fn select_removal_root<'a>(path: &Path, roots: &'a [PathBuf]) -> Option<&'a Path> {
+    roots
+        .iter()
+        .find(|root| path.starts_with(root))
+        .map(PathBuf::as_path)
+}
+
+fn verify_relative_file_paths(
+    output_folder: &Path,
+    relative_files: &[PathBuf],
+    allowed_root: &Path,
+) -> Result<(), TorrentError> {
+    for rel in relative_files {
+        if rel.as_os_str().is_empty()
+            || !rel.components().all(|c| matches!(c, Component::Normal(_)))
+        {
+            return Err(TorrentError::PathVerification(format!(
+                "torrent contains unsafe relative path: {}",
+                rel.display()
+            )));
+        }
+        let candidate = output_folder.join(rel);
+        verify_contained_path(&candidate, allowed_root)?;
+    }
+    Ok(())
+}
+
+fn verify_torrent_files_removable(
+    session: &Arc<Session>,
+    cfg: &TorrentConfig,
+    managed_root: &Path,
+    id: TorrentIdOrHash,
+) -> Result<(), TorrentError> {
+    let handle = session
+        .get(id)
+        .ok_or_else(|| TorrentError::InvalidParams(format!("torrent '{id}' not found")))?;
+    let allowed_roots = allowed_removal_roots(cfg, managed_root)?;
     let output_folder = handle.output_folder().canonicalize().map_err(|e| {
         TorrentError::PathVerification(format!(
             "cannot canonicalize torrent output folder {}: {e}",
             handle.output_folder().display()
         ))
     })?;
-    if !output_folder.starts_with(&download_dir) {
+    let Some(allowed_root) = select_removal_root(&output_folder, &allowed_roots) else {
+        let allowed = allowed_roots
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
         return Err(TorrentError::PathVerification(format!(
-            "torrent output folder {} is outside download_dir {}",
+            "torrent output folder {} is outside allowed removal roots: {}",
             output_folder.display(),
-            download_dir.display()
+            allowed
         )));
-    }
+    };
 
     let relative_files: Vec<PathBuf> = handle
         .with_metadata(|meta| {
@@ -463,19 +526,7 @@ fn verify_torrent_files_removable(
             ))
         })?;
 
-    for rel in relative_files {
-        if rel.as_os_str().is_empty()
-            || !rel.components().all(|c| matches!(c, Component::Normal(_)))
-        {
-            return Err(TorrentError::PathVerification(format!(
-                "torrent contains unsafe relative path: {}",
-                rel.display()
-            )));
-        }
-        let candidate = output_folder.join(&rel);
-        verify_contained_path(&candidate, &download_dir)?;
-    }
-    Ok(())
+    verify_relative_file_paths(&output_folder, &relative_files, allowed_root)
 }
 
 fn verify_contained_path(path: &Path, root_canon: &Path) -> Result<(), TorrentError> {
@@ -561,6 +612,127 @@ mod tests {
             let file_link = root.join("file-link");
             std::os::unix::fs::symlink(&inside, &file_link).unwrap();
             assert!(verify_contained_path(&file_link, &root).is_err());
+        }
+    }
+
+    fn torrent_config(download_dir: &Path, state_dir: &Path) -> TorrentConfig {
+        TorrentConfig {
+            download_dir: download_dir.to_path_buf(),
+            state_dir: state_dir.to_path_buf(),
+            listen_port: 0,
+            enable_dht: false,
+            enable_utp: true,
+            allow_private_networks: true,
+        }
+    }
+
+    #[test]
+    fn test_removal_roots_allow_current_and_legacy_managed_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("torrents");
+        let output = root.join("output");
+        let state = root.join("state");
+        let current = tmp.path().join("current");
+        let outside = tmp.path().join("outside");
+        for dir in [&output, &state, &current, &outside] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let cfg = torrent_config(&current, &state);
+        let roots = allowed_removal_roots(&cfg, &root).unwrap();
+        let current_canon = current.canonicalize().unwrap();
+        let output_canon = output.canonicalize().unwrap();
+
+        assert_eq!(roots.len(), 2);
+        assert_eq!(
+            select_removal_root(&current_canon, &roots),
+            Some(current_canon.as_path())
+        );
+        assert_eq!(
+            select_removal_root(&output_canon, &roots),
+            Some(output_canon.as_path())
+        );
+        let nested = output.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        assert_eq!(
+            select_removal_root(&nested.canonicalize().unwrap(), &roots),
+            Some(output_canon.as_path())
+        );
+        assert_eq!(
+            select_removal_root(&outside.canonicalize().unwrap(), &roots),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_removal_roots_reject_symlinked_legacy_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("torrents");
+        let state = root.join("state");
+        let current = tmp.path().join("current");
+        let outside = tmp.path().join("outside");
+        for dir in [&state, &current, &outside] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, root.join("output")).unwrap();
+        let cfg = torrent_config(&current, &state);
+        let roots = allowed_removal_roots(&cfg, &root).unwrap();
+
+        assert_eq!(roots, vec![current.canonicalize().unwrap()]);
+        let outside_file = outside.join("file.bin");
+        std::fs::write(&outside_file, b"x").unwrap();
+        assert_eq!(
+            select_removal_root(&outside_file.canonicalize().unwrap(), &roots),
+            None
+        );
+    }
+
+    #[test]
+    fn test_verify_relative_file_paths_checks_legacy_root_and_escapes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("torrents");
+        let output = root.join("output");
+        let state = root.join("state");
+        let current = tmp.path().join("current");
+        for dir in [&output, &state, &current] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let cfg = torrent_config(&current, &state);
+        let roots = allowed_removal_roots(&cfg, &root).unwrap();
+        let output_canon = output.canonicalize().unwrap();
+        let allowed_root = select_removal_root(&output_canon, &roots).unwrap();
+        std::fs::write(output.join("file.bin"), b"x").unwrap();
+
+        assert!(verify_relative_file_paths(
+            &output_canon,
+            &[PathBuf::from("file.bin")],
+            allowed_root
+        )
+        .is_ok());
+        assert!(verify_relative_file_paths(
+            &output_canon,
+            &[PathBuf::from("../escape.bin")],
+            allowed_root
+        )
+        .is_err());
+        assert!(verify_relative_file_paths(
+            &output_canon,
+            &[PathBuf::from("/etc/passwd")],
+            allowed_root
+        )
+        .is_err());
+
+        #[cfg(unix)]
+        {
+            let outside_file = tmp.path().join("outside.bin");
+            std::fs::write(&outside_file, b"x").unwrap();
+            std::os::unix::fs::symlink(&outside_file, output.join("link.bin")).unwrap();
+            assert!(verify_relative_file_paths(
+                &output_canon,
+                &[PathBuf::from("link.bin")],
+                allowed_root
+            )
+            .is_err());
         }
     }
 

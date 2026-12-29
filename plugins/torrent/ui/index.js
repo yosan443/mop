@@ -556,7 +556,7 @@ class MopPluginTorrent extends HTMLElement {
               <span>ダウンロード済みファイルも削除する</span>
             </label>
             <p class="modal-note">
-              ファイル削除は download_dir 配下にあることを検証してから実行されます。削除できない場合は拒否されます。
+              ファイル削除は現在の download_dir、または設定変更前の既定保存先 (<managed root>/output) 配下にあることを検証してから実行されます。それ以外は拒否されます。
             </p>
             <div class="modal-actions">
               <button id="btn-remove-cancel" data-test="btn-remove-cancel" type="button" class="btn-secondary">キャンセル</button>
