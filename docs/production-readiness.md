@@ -44,7 +44,10 @@ rustc/cargo 1.101.0、Node 20.20.2、pnpm 12.31.0、systemd 259.9 の環境で�
 - [x] `scripts/smoke-test-package.sh` 成功 (メタデータ、`/health`、初回管理者登録、プラグイン 4 種の検出、アセット配信)
 - [x] `scripts/build-tarball.sh` 成功、`install.sh` に同じ権限・ディレクトリ作成ロジックが含まれることを確認
 - [ ] リリースビルド (`cargo build --release`) と配布用成果物の生成
-- [ ] Playwright E2E の再実行 (本セッションでは未実施。前回結果は上記のとおり)
+- [x] Playwright E2E をローカル実行 (21 件中 14 件成功、7 件失敗)
+  - 初回実行ではプラグイン socket の起動待ちが 5 秒固定で、負荷の高い環境では `mop.manga` などの自動承認・起動が時間切れになっていた。`crates/mop-plugin/src/supervisor.rs` の待機時間を 20 秒へ延長し、失敗した spec の再実行では 11 件中 6 件成功・5 件失敗まで改善
+  - 残る失敗の主な原因は、状態変更 API のレート制限超過 (`Rate limit exceeded: please try again later`)、2 vCPU 環境での UI 操作の時間切れ、`mop.torrent` の既定 state dir (`/var/lib/mop/torrents/state`) が一般ユーザーでは作成できないこと。レート制限と権限は緩和せず、E2E 側の調整で対応する
+- [ ] 失敗している E2E spec の安定化 (レート制限内に収まるリクエスト間隔・テスト専用 state dir の指定など)
 
 ---
 

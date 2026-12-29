@@ -905,10 +905,12 @@ impl PluginSupervisor {
             child_proc = Some(child);
         }
 
-        // Wait for plugin socket to become available (up to 5s)
+        // Wait for plugin socket to become available (up to 20s).
+        // Debug builds and loaded hosts can take longer than a few seconds to
+        // reach bind(), so keep this generous to avoid startup flakiness.
         let client = UnixRpcClient::new(&plugin_socket);
         let mut ready = false;
-        for _ in 0..50 {
+        for _ in 0..200 {
             tokio::time::sleep(Duration::from_millis(100)).await;
             if plugin_socket.exists() {
                 // Ensure socket permissions are 0660
@@ -947,7 +949,7 @@ impl PluginSupervisor {
                 self.unregister_plugin_pid(pid).await;
             }
             return Err(AppError::Plugin(format!(
-                "Plugin socket {} was not ready within 5 seconds",
+                "Plugin socket {} was not ready within 20 seconds",
                 plugin_socket.display()
             )));
         }
@@ -1139,7 +1141,7 @@ impl PluginSupervisor {
         // Poll GetUnit / ActiveState / MainPID
         let mut main_pid = None;
         let start = std::time::Instant::now();
-        let timeout = std::time::Duration::from_secs(5);
+        let timeout = std::time::Duration::from_secs(20);
         let mut poll_interval = tokio::time::interval(std::time::Duration::from_millis(50));
 
         while start.elapsed() < timeout {
