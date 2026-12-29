@@ -525,23 +525,24 @@ mod tests {
             .await
             .unwrap();
 
-        // Wait until at least one delivery attempt has been recorded.
-        let mut attempts = 0i64;
+        // Wait until the failed delivery attempt has been fully recorded.
+        // attempt_count is incremented before the HTTP request, so observe
+        // last_error (written after the response) as the completion signal.
+        let mut last_error: Option<String> = None;
         for _ in 0..50 {
-            let attempt: i64 = sqlx::query_scalar(
-                "SELECT attempt_count FROM notification_outbox WHERE job_id = ?",
+            let row: (i64, Option<String>) = sqlx::query_as(
+                "SELECT attempt_count, last_error FROM notification_outbox WHERE job_id = ?",
             )
             .bind(&job.id)
             .fetch_one(&pool)
             .await
-            .unwrap_or(0);
-            if attempt >= 1 {
-                attempts = attempt;
+            .unwrap_or((0, None));
+            if row.0 >= 1 && row.1.is_some() {
+                last_error = row.1;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(attempts >= 1, "worker should have attempted delivery");
 
         // The failed HTTP delivery must not alter the recorded job result.
         let stored = service.get(&job.id).await.unwrap().unwrap();
@@ -549,12 +550,6 @@ mod tests {
         assert_eq!(stored.error.as_deref(), Some("convert exploded"));
 
         // Outbox records only a short error code, never the endpoint URL.
-        let last_error: Option<String> =
-            sqlx::query_scalar("SELECT last_error FROM notification_outbox WHERE job_id = ?")
-                .bind(&job.id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
         assert_eq!(last_error.as_deref(), Some("http_500"));
 
         // The failed row must not have been deleted: delivery is retried later.
