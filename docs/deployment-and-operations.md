@@ -15,7 +15,7 @@
 ### セキュリティ不変条件 (SPEC §19)
 - mop デーモンは **root で動作しません**。専用システムユーザー `mop` (グループ `mop`) で実行されます。
 - `systemctl` や `docker` CLI のサブプロセス実行は行わず、D-Bus (`zbus`) および Docker Engine API (`bollard`) 経由でのみ制御します。
-- 各プラグインは別プロセス・別システムユーザー (`mop-plugin-manga`, `mop-plugin-video`, `mop-plugin-download`, `mop-plugin-torrent` 等) として起動され、共有グループ `mop-ipc` (パーミッション `2770`) を介して Unix socket 通信を行います。
+- 各プラグインは別プロセス・別システムユーザー (`mop-plugin-manga`, `mop-plugin-video`, `mop-plugin-download`, `mop-plugin-torrent` 等) として起動され、共有グループ `mop-ipc` (パーミッション `2770`) を介して Unix socket 通信を行います。本番の `mop.service` は `--systemd-transient` 付きで起動し、各プラグインを transient unit `mop-plugin-<id>.service` (`DynamicUser=yes`、書き込みは許可されたデータディレクトリのみ) として実行します。
 
 ---
 
@@ -31,11 +31,11 @@ sudo apt-get update
 sudo apt-get install -y systemd policykit-1 libsqlite3-0
 
 # mop 本体および推奨プラグインのインストール
-sudo dpkg -i mop_0.1.0_amd64.deb \
-            mop-plugin-manga_0.1.0_amd64.deb \
-            mop-plugin-video_0.1.0_amd64.deb \
-            mop-plugin-download_0.1.0_amd64.deb \
-            mop-plugin-torrent_0.1.0_amd64.deb
+sudo dpkg -i mop_1.0.0_amd64.deb \
+            mop-plugin-manga_1.0.0_amd64.deb \
+            mop-plugin-video_1.0.0_amd64.deb \
+            mop-plugin-download_1.0.0_amd64.deb \
+            mop-plugin-torrent_1.0.0_amd64.deb
 
 # 依存関係が不足している場合の修復
 sudo apt-get install -f
@@ -45,7 +45,11 @@ sudo apt-get install -f
 1. システムグループ `mop`, `mop-ipc` の作成
 2. システムユーザー `mop`, `mop-plugin-manga`, `mop-plugin-video`, `mop-plugin-download`, `mop-plugin-torrent` の作成
 3. `mop` ユーザーへの `mop-ipc` および `systemd-journal` グループの付与
-4. ディレクトリ `/var/lib/mop` (0750), `/etc/mop` の作成。プラグイン用データディレクトリ (`/var/lib/mop/downloads`, `/var/lib/mop/torrents/{output,state}` など) は既存データを変更せず、未作成の場合のみ専用ユーザー所有で作成
+4. ディレクトリ `/var/lib/mop` (`0711 root:root`、プラグイン専用ユーザーは traverse 可能だが一覧取得は不可), `/var/lib/mop/plugins` (`0755 root:root`、プラグイン配置ツリーの来歴検証のため root 所有のまま), `/var/lib/mop/backups`・`/var/log/mop` (`0750 mop:mop`) の作成。プラグイン用データディレクトリは既存データを変更・再帰 chown せず、未作成の場合のみ専用ユーザー所有 (`0750`) で作成:
+   - `/var/lib/mop/manga/{incoming,output,unknown,work}` (`mop-plugin-manga`) — manga パッケージ postinst
+   - `/var/lib/mop/video/{incoming,output,work}` (`mop-plugin-video`) — video パッケージ postinst
+   - `/var/lib/mop/downloads` (`mop-plugin-download`) — download パッケージ postinst
+   - `/var/lib/mop/torrents/{output,state}` (`mop-plugin-torrent`) — torrent パッケージ postinst
 5. 初回設定ファイル `/etc/mop/config.toml` の生成
 6. polkit 認可ルール `/etc/polkit-1/rules.d/50-mop.rules` の生成
 7. systemd サービス `mop.service` の登録と自動起動有効化
@@ -55,8 +59,8 @@ sudo apt-get install -f
 パッケージマネージャを使用しない環境では、スタンドアロン tarball を利用します。
 
 ```bash
-tar -xzf mop-0.1.0-linux-x86_64.tar.gz
-cd mop-0.1.0-linux-x86_64
+tar -xzf mop-1.0.0-linux-x86_64.tar.gz
+cd mop-1.0.0-linux-x86_64
 
 # インストーラを実行 (root 権限)
 sudo ./install.sh
@@ -94,6 +98,12 @@ allow_actions = ["start", "stop", "restart"]
 containers = ["komga"]
 label_selector = "mop.managed=true"
 allow_actions = ["start", "stop", "restart"]
+
+# 任意: ジョブ完了通知 (ntfy 互換 webhook)。詳細は 3.4 を参照
+# [notifications.webhook]
+# endpoint = "https://ntfy.example.com"
+# topic = "mop"
+# bearer_file = "/etc/mop/webhook-token"
 ```
 
 ### 3.2 サービスの起動
@@ -108,6 +118,31 @@ sudo systemctl status mop.service
 ブラウザで `http://<サーバーIP>:8787` にアクセスします。
 初回アクセス時はセットアップ画面が表示されます。管理者ユーザー名および 10 文字以上の強力なパスワードを入力して登録を完了します。
 登録完了後、自動的に一般ユーザー登録は締め切られます (`registration = "first_user"` の場合)。
+
+### 3.4 ジョブ完了通知 (ntfy 互換 webhook、任意)
+
+M7 で追加された通知機能は、ジョブが終端状態 (`completed` / `failed` / `cancelled` など) に遷移したときに ntfy 互換の JSON (`{ "topic", "title", "message" }`) を設定した endpoint へ POST します。未設定の場合、通知ワーカーは起動せず外部通信も発生しません。
+
+```toml
+[notifications.webhook]
+endpoint = "https://ntfy.example.com"   # ntfy のルート URL (http/https のみ)
+topic = "mop"                          # 省略時は "mop"
+bearer_file = "/etc/mop/webhook-token" # 0640 root:mop で配置
+# bearer_env = "MOP_WEBHOOK_TOKEN"     # bearer_file とは併用不可
+```
+
+設定上の制約と挙動:
+- `endpoint` は `http://` または `https://` のルート URL のみ。URL 内の認証情報 (`user:pass@`)、クエリ文字列、フラグメントは設定検証で拒否されます。
+- HTTP リダイレクトには追従しません (設定した endpoint へのみ送信)。
+- bearer トークンは実行時に `bearer_file` または `bearer_env` から読み込み、DB やバックアップには保存されません。`deploy/mop.service` には `EnvironmentFile` がないため `bearer_file` を推奨します:
+  ```bash
+  sudo sh -c 'printf "%s" "tk_xxxxxxxx" > /etc/mop/webhook-token'
+  sudo chown root:mop /etc/mop/webhook-token
+  sudo chmod 0640 /etc/mop/webhook-token
+  ```
+  token ファイルを更新した場合は `sudo systemctl restart mop.service` で再読み込みします。
+- 配信は at-least-once です。失敗時は指数バックオフ (最大 300 秒) で最大 8 回再試行し、それでも失敗した行は諦めます。outbox (`notification_outbox`) には ID・試行回数・時刻・短いエラーコード (`http_<status>` / `network_error`) のみを保存し、endpoint URL・トークン・通知本文は保存しません。
+- 通知本文に含まれるのは topic / title / message (job_id、ジョブ種別、終端状態) のみで、ログ本文やファイルパスは含まれません (SPEC §19.4)。
 
 ---
 
@@ -173,7 +208,7 @@ sudo systemctl start mop.service
 ### アップグレード
 ```bash
 # 新バージョンのパッケージを適用
-sudo dpkg -i mop_0.2.0_amd64.deb mop-plugin-manga_0.2.0_amd64.deb
+sudo dpkg -i mop_1.0.0_amd64.deb mop-plugin-manga_1.0.0_amd64.deb
 
 # データベースマイグレーションは起動時に自動適用されます
 sudo systemctl restart mop.service
@@ -183,7 +218,7 @@ sudo systemctl restart mop.service
 旧バージョンのパッケージを再インストールし、アップグレード直前に作成したバックアップからリストアします。
 ```bash
 sudo systemctl stop mop.service
-sudo dpkg -i mop_0.1.0_amd64.deb
+sudo dpkg -i mop_1.0.0_amd64.deb
 sudo mop restore /var/lib/mop/backups/pre-upgrade-backup.tar.zst
 sudo systemctl start mop.service
 ```
@@ -195,17 +230,17 @@ sudo systemctl start mop.service
 ### Debian / Ubuntu
 ```bash
 # パッケージの削除 (設定ファイルとデータベースは保持)
-sudo apt remove mop mop-plugin-manga mop-plugin-video
+sudo apt remove mop mop-plugin-manga mop-plugin-video mop-plugin-download mop-plugin-torrent
 
 # 完全削除 (設定ファイル・ログを含めて削除する場合)
-sudo apt purge mop mop-plugin-manga mop-plugin-video
+sudo apt purge mop mop-plugin-manga mop-plugin-video mop-plugin-download mop-plugin-torrent
 # データベースも不要な場合は手動で削除
 sudo rm -rf /var/lib/mop
 ```
 
 ### スタンドアロン tarball
 ```bash
-cd mop-0.1.0-linux-x86_64
+cd mop-1.0.0-linux-x86_64
 sudo ./uninstall.sh
 ```
 
@@ -227,3 +262,32 @@ journalctl -u mop.service -p err -n 50
 1. プラグインディレクトリ `/var/lib/mop/plugins/<id>/<version>/` に `plugin.toml` とバイナリが存在するか確認します。
 2. バイナリの実行権限 (0755) を確認します。
 3. `/run/mop/plugins` のパーミッションが `2770 mop:mop-ipc` になっているか確認します。
+4. `/var/lib/mop` が `0711` 以上で traverse 可能か確認します。`0750 mop:mop` のままだとプラグイン専用ユーザーがプラグインディレクトリやデータディレクトリに到達できません。
+5. プラグイン配置ツリー (`/var/lib/mop/plugins` 配下) が `root:root` 所有で group/other 書き込み不可か確認します。パッケージ配置のプラグインが初回自動承認されるのは、この来歴検証を通過した場合のみです。
+6. トランスジェント unit の状態を確認します:
+   ```bash
+   systemctl status mop-plugin-manga.service
+   journalctl -u mop-plugin-manga.service -n 50
+   ```
+   起動に失敗する場合は `mop-plugin-*.service` の transient unit 作成が polkit で許可されているか (`/etc/polkit-1/rules.d/50-mop.rules` に `mop-plugin-` プレフィックス許可があるか) を確認します。
+
+### プラグインがデータディレクトリに書き込めない場合
+`--systemd-transient` で起動したプラグインは `DynamicUser=yes` (により `ProtectSystem=strict`) で動作し、書き込めるのは manifest の `filesystem_write` と、設定の `*_dir` / `*_dirs` キー (絶対パスのみ) に対応するディレクトリだけです。カスタムパスを設定した場合は Apply / 再起動後に transient unit が再作成され、新しいパスが `ReadWritePaths` に反映されます。ディレクトリの Unix 所有者・パーミッション (専用プラグインユーザー所有 `0750`) も併せて確認してください。パスに空白・引用符・バックスラッシュ・制御文字を含む設定値は、systemd のリスト解釈で別パスに分割されないよう `ReadWritePaths` に渡さない実装です。そのようなディレクトリを設定した場合は transient unit では書き込めません。
+
+---
+
+## 8. 追加プラグイン (`mop.download` / `mop.torrent`)
+
+`mop-plugin-download` / `mop-plugin-torrent` は推奨パッケージに含まれ、`mop.download` / `mop.torrent` として自動検出・初回自動承認されます (SPEC §22.1, §23)。
+
+### mop.download (URL ダウンローダー)
+- ジョブ `download.url` (params: `{ url, filename? }`) で HTTP/HTTPS のファイルを取得します。投入は operator 以上、実行はサーバー側のジョブ認可・Origin 検証・レート制限・監査の対象です。
+- 設定キー: `download_dir` (既定 `/var/lib/mop/downloads`、canonical 化後にこの配下であることを検証)、`overwrite` (既定 false)、`max_file_size_mib` (既定 4096)、`allow_private_networks` (既定 false)、`timeout_secs` (既定 600)。
+- 宛先は各リダイレクトホップで再検証され、`allow_private_networks=false` では loopback / private 宛先を拒否、link-local は常に拒否します。保存は `.part-<ulid>` へのストリーミング後に atomic rename、失敗・キャンセル時は部分ファイルを削除します。
+- 制限: zip 等の自動展開は行いません。URL 検証はリクエスト前の DNS 解決に基づくため、DNS リバインディングに対する完全防御ではありません (実行者は認証済み operator のみ)。既存ファイルは `overwrite=false` で上書きせず失敗します。
+
+### mop.torrent (librqbit 組み込みクライアント)
+- `librqbit` をライブラリとして組み込み、外部 CLI は起動しません。magnet または `.torrent` URL を追加し、pause / resume / remove (任意でファイル削除) を UI / RPC から操作します。カスタム RPC (`torrents.*`) は operator 以上の権限が必要です。
+- 設定キー: `download_dir` (既定 `/var/lib/mop/torrents/output`)、`state_dir` (既定 `/var/lib/mop/torrents/state`。両方とも canonical 化後に `/var/lib/mop/torrents` 配下であることを検証)、`listen_port` (既定 4240)、`enable_dht` (既定 true)、`allow_private_networks` (既定 false、`.torrent` URL 取得時の宛先制限)。
+- 外部公開する場合は `listen_port` (TCP/UDP) の開放・ポート転送を検討し、DHT の要否を決めてください。再起動時は `state_dir` からセッションを復元します。`remove` でファイル削除する場合は、全対象パスが `download_dir` 配下であることを検証します。
+- 制限: ファイル選択ダウンロード、帯域制限、シーケンシャル DL は未実装です。viewer は torrent 一覧を取得できません (host proxy の既定により operator 以上)。プラグインカードの「監視」表示は `PluginStatus` 形式に合わせているため実態と合いません (表示上の制限)。

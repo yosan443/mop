@@ -54,6 +54,11 @@ systemd サービスや Docker コンテナの状態監視・ログ閲覧・操�
 - **オンラインバックアップ**: SQLite の `sqlite3_backup` API を利用し、デーモン稼働中・WAL モード中でもロックを起こさず安全にスナップショットを取得。設定 (秘密情報マスク済み)、プラグインメタデータ、SHA-256 チェックサムを `.tar.zst` に圧縮アーカイブ。
 - **オフラインリストア**: `mop.service` 停止チェック、チェックサム検証、マニフェストのスキーマ互換性確認を経て安全に復元。
 
+### 7. ジョブ完了通知 (任意)
+- `[notifications.webhook]` を設定した場合のみ有効。ジョブの終端遷移と同じトランザクションで outbox (`notification_outbox`) に登録し、非同期ワーカーが ntfy 互換 JSON (`topic` / `title` / `message`) を HTTP(S) POST します。
+- bearer トークンは設定ファイルではなく `bearer_file` (例: `/etc/mop/webhook-token`、0640 root:mop) または `bearer_env` から実行時のみ読み込み、DB やバックアップには保存しません。
+- URL 内認証情報・リダイレクトは拒否。配信はタイムアウトと指数バックオフ付きの有限再試行 (最大 8 回) で at-least-once です。未設定時は外部通信を行いません。詳細は [docs/deployment-and-operations.md §3.4](docs/deployment-and-operations.md) を参照してください。
+
 ---
 
 ## アーキテクチャ
@@ -184,6 +189,8 @@ sudo systemctl enable --now mop.service
 systemctl status mop.service
 ```
 
+`mop.service` は `--systemd-transient` 付きで起動し、各プラグインを専用ユーザーの transient unit (`mop-plugin-<id>.service`) として実行します。インストール時の既定ディレクトリ (manga / video / downloads / torrents) や運用手順は [docs/deployment-and-operations.md](docs/deployment-and-operations.md) を参照してください。
+
 ---
 
 ## テスト方法
@@ -221,7 +228,7 @@ bash scripts/smoke-test-package.sh
 ```bash
 bash scripts/build-deb.sh
 ```
-`target/deb/` に以下の 3 パッケージが生成されます:
+`target/deb/` に以下の 5 パッケージが生成されます:
 - `mop_<version>_<arch>.deb`: mop デーモン本体、Web UI、systemd ユニット、Polkit ルール、初期設定
 - `mop-plugin-manga_<version>_<arch>.deb`: manga プラグインバイナリ、UI アセット、専用ユーザー設定
 - `mop-plugin-video_<version>_<arch>.deb`: video プラグインバイナリ、UI アセット、専用ユーザー設定

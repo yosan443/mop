@@ -18,9 +18,10 @@
 
 ### 現在の作業ツリー状態
 
-- **75 ファイルが未コミット**（M7 + 新プラグイン + パッケージ/CI/E2E/ドキュメント）
-- 最新コミットは v1.0.0 のマージコミット
-- `.kilo/kilo.json` がステージされている。ローカル設定ならコミット対象から除外する
+- M7・追加プラグイン (`mop.download` / `mop.torrent`)・パッケージ/CI/E2E/ドキュメントは `main` のコミット `7e3356f` に取り込み済み
+- `.kilo/kilo.json` はリポジトリから削除し、`.gitignore` に `.kilo/` を追加済み
+- 本チェックリストの P0 2.2 / P2 のうちコード・スクリプト・ドキュメントで解消できる項目は、追加コミット (スクリプト・systemd unit・supervisor の transient unit sandbox・ドキュメント) で対応済み
+- リモートへの push・リリースタグ・GitHub Actions・クリーン実機検証は未実施
 
 ### ローカル検証結果（WSL Linux / ext4 target で実施）
 
@@ -32,17 +33,30 @@
 - [x] Playwright `e2e/tests/14_download_torrent_plugins.spec.ts`（2/2 成功）
 - [x] パッケージスクリプトの構文チェック (`bash -n`)
 
+### 追加検証結果（Linux サンドボックス、2026-12-29）
+
+rustc/cargo 1.101.0、Node 20.20.2、pnpm 12.31.0、systemd 259.9 の環境で実施。
+
+- [x] `cargo fmt --all -- --check` / `cargo clippy --workspace -- -D warnings` (exit 0) / `cargo test --workspace` (35 スイート、202 件成功、失敗 0。supervisor の新規テスト 3 件を含む)
+- [x] `web`: `pnpm install --frozen-lockfile && pnpm typecheck && pnpm build`
+- [x] `bash -n` (`scripts/build-deb.sh` / `scripts/build-tarball.sh` / `deploy/deb/postinst`)
+- [x] `.deb` 5 種の生成 (`SKIP_BUILD=true RELEASE_BIN=target/debug` のデバッグバイナリで検証)。展開した postinst に `0711` 設定・manga/video データディレクトリ作成・`--systemd-transient`・通知設定コメント例が含まれることを確認
+- [x] `scripts/smoke-test-package.sh` 成功 (メタデータ、`/health`、初回管理者登録、プラグイン 4 種の検出、アセット配信)
+- [x] `scripts/build-tarball.sh` 成功、`install.sh` に同じ権限・ディレクトリ作成ロジックが含まれることを確認
+- [ ] リリースビルド (`cargo build --release`) と配布用成果物の生成
+- [ ] Playwright E2E の再実行 (本セッションでは未実施。前回結果は上記のとおり)
+
 ---
 
 ## 2. P0: これがないと本番に出せない項目
 
 ### 2.1 コミット・CI・リリース
 
-- [ ] 変更を論理的なコミットに分割してコミット / PR 作成
+- [x] 変更を論理的なコミットに分割してローカルコミット (push / PR 作成は承認待ち)
   - M7 Operability
   - `mop.download` / `mop.torrent`
   - パッケージ・CI・E2E・ドキュメント
-- [ ] `.kilo/kilo.json` などローカル環境固有ファイルをコミットから除外
+- [x] `.kilo/kilo.json` などローカル環境固有ファイルをコミットから除外 (削除 + `.kilo/` を `.gitignore` に追加)
 - [ ] バージョンを決定（現状 `1.0.0` のままか、M7 を含む v2 として bump するか）
 - [ ] リリースタグ作成と配布物の生成
 - [ ] GitHub Actions の全ジョブ成功を確認
@@ -53,16 +67,17 @@
 
 ### 2.2 インストーラーの未対応箇所を修正
 
-- [ ] **`manga` / `video` の既定データディレクトリ作成が未実装**
-  - `scripts/build-deb.sh` / `scripts/build-tarball.sh` は `download` / `torrent` のユーザーとディレクトリのみ作成している
-  - M7 §22.3 の既定パスが未準備:
-    - `/var/lib/mop/manga/{incoming,output,unknown,work}`
-    - `/var/lib/mop/video/{incoming,output,work}`
-  - 新規インストールで watcher / doctor が失敗する可能性がある
-  - 追加時の条件: **未作成の場合のみ**専用ユーザー所有で作成し、既存データの移動・削除・再帰 chown は行わない
-- [ ] `mop-plugin-manga` / `mop-plugin-video` から `/var/lib/mop` への traverse 権限を確認
-  - `/var/lib/mop` は 0750 `mop:mop`。systemd `StateDirectory=mop` の実効パーミッションを含め、実機で確認する
-- [ ] `scripts/build-deb.sh` / `scripts/build-tarball.sh` を修正後に再実行し、生成物を更新
+- [x] **`manga` / `video` の既定データディレクトリ作成が未実装**
+  - `scripts/build-deb.sh` (postinst) と `scripts/build-tarball.sh` (install.sh) に追加:
+    - `/var/lib/mop/manga/{incoming,output,unknown,work}` (`mop-plugin-manga` 所有 `0750`)
+    - `/var/lib/mop/video/{incoming,output,work}` (`mop-plugin-video` 所有 `0750`)
+  - いずれも **未作成の場合のみ** `install -d` で作成し、既存データの移動・削除・再帰 chown は行わない
+- [x] `/var/lib/mop` の traverse 権限とプラグイン配置ツリーの所有権を修正
+  - `/var/lib/mop` を `0711 root:root` に変更 (`deploy/mop.service` に `StateDirectoryMode=0711` を追加し、起動ごとの再設定でも維持)
+  - `mop` postinst / install.sh の `chown -R mop:mop /var/lib/mop` を廃止し、`/var/lib/mop/plugins` は `0755 root:root` のまま維持 (provenance 検証の `root_owner=0` と一致させる)。`/var/lib/mop/backups`・`/var/log/mop` のみ非再帰で `mop:mop 0750`
+  - `deploy/deb/postinst` (旧経路) も同じ方針に揃えた
+- [x] `scripts/build-deb.sh` / `scripts/build-tarball.sh` / `deploy/deb/postinst` の構文チェック (`bash -n`) とパッケージ再生成・スモークテスト (下記 2.6)
+- [ ] 旧インストールからのアップグレード実機確認 (`/var/lib/mop` が `0750 mop:mop` だった環境で postinst 後に `0711` へ戻るか、既存プラグインデータが保持されるか)
 
 ### 2.3 クリーンな Linux 実機検証（VM またはコンテナ）
 
@@ -105,6 +120,18 @@ Ubuntu 24.04 / Debian 12 のクリーン環境で以下を確認する。
   - `/var/lib/mop/video`
   - `/var/lib/mop/downloads`
   - `/var/lib/mop/torrents`
+
+### 2.6 プラグイン実行の sandbox (transient unit) 対応
+
+本番の `deploy/mop.service` は `--systemd-transient` 付きで起動するように変更した (従来は既定 false で、本番では `mop` ユーザー直下の子プロセスとして起動されていた)。
+
+- [x] `deploy/mop.service`: `ExecStart` に `--systemd-transient` を追加
+- [x] `crates/mop-plugin/src/supervisor.rs`: transient unit に `ReadWritePaths=` を追加
+  - manifest の `filesystem_write` (manga: `/var/lib/mop/manga`、video: `/var/lib/mop/video` を `plugin.toml` に追記) と、適用済み設定の `*_dir` / `*_dirs` キー (絶対パスのみ) を許可
+  - ソケット作成先 `/run/mop/plugins` も許可 (`DynamicUser=yes` が implied する `ProtectSystem=strict` では `/run` も読み取り専用になるため)
+  - 存在しないパスは `-` プレフィックスで systemd に無視させる
+- [x] polkit ルールは `mop-plugin-*` プレフィックスの transient unit 作成を既に許可 (`generate_polkit_rules`)
+- [ ] 実機で transient unit 起動・ソケット通信・データ書き込み・設定変更後の再起動を検証 (2.4)
 
 ---
 
@@ -153,11 +180,11 @@ Ubuntu 24.04 / Debian 12 のクリーン環境で以下を確認する。
 
 ## 4. P2: ドキュメント・仕上げ
 
-- [ ] 通知設定（endpoint / topic / bearer_file / 制限事項）を `README.md` / `docs/deployment-and-operations.md` に追記
-- [ ] 新プラグイン 2 種（`mop.download` / `mop.torrent`）の導入手順・設定・既知の制限を追記
-- [ ] `docs/deployment-and-operations.md` 内の古いバージョン表記（`0.1.0` / `0.2.0`）を `1.0.0` に更新
-- [ ] `build-deb.sh` / `build-tarball.sh` の既定 config.example に通知セクションのコメント例を追加するか検討
-- [ ] `SPEC.md` と実装の最終照合（§22 / §23）
+- [x] 通知設定（endpoint / topic / bearer_file / 制限事項）を `README.md` / `docs/deployment-and-operations.md` に追記
+- [x] 新プラグイン 2 種（`mop.download` / `mop.torrent`）の導入手順・設定・既知の制限を追記
+- [x] `docs/deployment-and-operations.md` 内の古いバージョン表記（`0.1.0` / `0.2.0`）を `1.0.0` に更新
+- [x] `build-deb.sh` / `build-tarball.sh` の既定 config.example に通知セクションのコメント例を追加
+- [x] `SPEC.md` と実装の最終照合（§22 / §23）: §22.3 の既定パス、§22.5 の通知 (ntfy JSON / bearer 参照 / redirect 拒否 / outbox)、§23 の設定キー・既定値・制限を実装と照合し差異なし
 
 ### 既知の制限・仕様上の割り切り
 
