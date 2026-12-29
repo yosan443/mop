@@ -21,7 +21,7 @@
 - M7・追加プラグイン (`mop.download` / `mop.torrent`)・パッケージ/CI/E2E/ドキュメントは `main` のコミット `7e3356f` に取り込み済み
 - `.kilo/kilo.json` はリポジトリから削除し、`.gitignore` に `.kilo/` を追加済み
 - 本チェックリストの P0 2.2 / P2 のうちコード・スクリプト・ドキュメントで解消できる項目は、追加コミット (スクリプト・systemd unit・supervisor の transient unit sandbox・ドキュメント) で対応済み
-- リモートへの push・リリースタグ・GitHub Actions・クリーン実機検証は未実施
+- `main` へ push 済み。リリースタグ `v1.1.0` と GitHub Release の配布物も公開済み（Release ワークフロー成功）。クリーン実機検証は未実施
 
 ### ローカル検証結果（WSL Linux / ext4 target で実施）
 
@@ -43,7 +43,8 @@ rustc/cargo 1.101.0、Node 20.20.2、pnpm 12.31.0、systemd 259.9 の環境で�
 - [x] `.deb` 5 種の生成 (`SKIP_BUILD=true RELEASE_BIN=target/debug` のデバッグバイナリで検証)。展開した postinst に `0711` 設定・manga/video データディレクトリ作成・`--systemd-transient`・通知設定コメント例が含まれることを確認
 - [x] `scripts/smoke-test-package.sh` 成功 (メタデータ、`/health`、初回管理者登録、プラグイン 4 種の検出、アセット配信)
 - [x] `scripts/build-tarball.sh` 成功、`install.sh` に同じ権限・ディレクトリ作成ロジックが含まれることを確認
-- [ ] リリースビルド (`cargo build --release`) と配布用成果物の生成
+- [x] リリースビルド (`cargo build --release`) と配布用成果物の生成
+  - GitHub Actions の `release.yml` で amd64 / arm64 の両アーキテクチャをビルドし、公開済み（ローカルでは `--release` ビルドは未実行）
 - [x] Playwright E2E をローカル実行 (21 件中 14 件成功、7 件失敗)
   - 初回実行ではプラグイン socket の起動待ちが 5 秒固定で、負荷の高い環境では `mop.manga` などの自動承認・起動が時間切れになっていた。`crates/mop-plugin/src/supervisor.rs` の待機時間を 20 秒へ延長し、失敗した spec の再実行では 11 件中 6 件成功・5 件失敗まで改善
   - 残る失敗の主な原因は、状態変更 API のレート制限超過 (`Rate limit exceeded: please try again later`)、2 vCPU 環境での UI 操作の時間切れ、`mop.torrent` の既定 state dir (`/var/lib/mop/torrents/state`) が一般ユーザーでは作成できないこと。レート制限と権限は緩和せず、E2E 側の調整で対応する
@@ -55,7 +56,7 @@ rustc/cargo 1.101.0、Node 20.20.2、pnpm 12.31.0、systemd 259.9 の環境で�
 
 ### 2.1 コミット・CI・リリース
 
-- [x] 変更を論理的なコミットに分割してローカルコミット (push / PR 作成は承認待ち)
+- [x] 変更を論理的なコミットに分割してコミット (push 済み)
   - M7 Operability
   - `mop.download` / `mop.torrent`
   - パッケージ・CI・E2E・ドキュメント
@@ -64,7 +65,10 @@ rustc/cargo 1.101.0、Node 20.20.2、pnpm 12.31.0、systemd 259.9 の環境で�
 - [x] リリースワークフロー `.github/workflows/release.yml` を追加
   - タグ `v*` の push（または手動実行）で `ubuntu-24.04` (amd64) と `ubuntu-24.04-arm` (arm64) の runner 上でリリースビルド、`.deb` 5 種、tarball、`SHA256SUMS-<arch>.txt` を生成し、パッケージのスモークテスト通過後に GitHub Release へ添付
   - `build-deb.sh` / `build-tarball.sh` の既定バージョンは `Cargo.toml` から自動取得するように変更
-- [ ] リリースタグ `v1.1.0` の作成と配布物の公開
+- [x] リリースタグ `v1.1.0` の作成と配布物の公開
+  - https://github.com/yosan443/mop/releases/tag/v1.1.0
+  - アセット: `mop` とプラグイン 4 種の `.deb`（amd64 / arm64）、`mop-1.1.0-linux-{x86_64,aarch64}.tar.gz`、`SHA256SUMS-{amd64,arm64}.txt`
+  - ワークフロー実行 52473038596 が成功し、全アセットをダウンロードして `sha256sum -c` で検証済み。arm64 tarball に `mop` バイナリとプラグインが含まれること、`.deb` の `Version: 1.1.0` / `Architecture` を確認
 - [ ] GitHub Actions の全ジョブ成功を確認
   - `rust-checks`（fmt / clippy / test）
   - `web-checks`（typecheck / build）
