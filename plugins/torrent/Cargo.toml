@@ -18,6 +18,7 @@ futures-util = { workspace = true }
 url = { workspace = true }
 chrono = { workspace = true }
 ulid = { workspace = true }
+base64 = "0.22"
 librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }
 
 [dev-dependencies]

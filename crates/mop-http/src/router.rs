@@ -13,6 +13,7 @@ use mop_watch::ResourceCollector;
 use sqlx::SqlitePool;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
 use tokio::sync::Mutex;
 use tower_http::trace::TraceLayer;
 use tower_sessions::{
@@ -94,7 +95,10 @@ pub fn create_app_with_supervisor(
     let auth_layer = AuthManagerLayerBuilder::new(auth_backend, session_layer).build();
 
     let auth_limiter = IpRateLimiter::new_auth_limiter();
-    let action_limiter = KeyRateLimiter::new_action_limiter();
+    let action_limiter = KeyRateLimiter::new(
+        config.limits.actions.rate_limit_per_user_per_minute as usize,
+        StdDuration::from_secs(60),
+    );
     let active_resource_locks = Arc::new(Mutex::new(HashSet::new()));
     let job_service = plugin_supervisor.job_service().clone();
 

@@ -50,13 +50,17 @@ a:hover {
 
 .btn-primary {
   background-color: var(--primary);
-  color: #ffffff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  color: var(--primary-button-text, #ffffff);
 }
 
 .btn-primary:hover:not(:disabled) {
   background-color: var(--primary-hover);
-  box-shadow: var(--shadow-glow);
+}
+
+.btn-xs {
+  padding: 0.25rem 0.55rem;
+  font-size: 0.75rem;
+  border-radius: var(--radius-sm);
 }
 
 .btn-secondary {
@@ -147,36 +151,36 @@ a:hover {
 }
 
 .badge-admin {
-  background-color: rgba(168, 85, 247, 0.15);
-  color: #c084fc;
-  border: 1px solid rgba(168, 85, 247, 0.3);
+  background-color: var(--bg-surface-raised);
+  color: var(--text-main);
+  border: 1px solid var(--border-medium);
 }
 
 .badge-operator {
   background-color: var(--primary-surface);
-  color: #60a5fa;
-  border: 1px solid rgba(59, 130, 246, 0.3);
+  color: var(--primary);
+  border: 1px solid var(--border-subtle);
 }
 
 .badge-viewer {
-  background-color: rgba(148, 163, 184, 0.15);
-  color: #cbd5e1;
-  border: 1px solid rgba(148, 163, 184, 0.3);
+  background-color: var(--bg-surface-raised);
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
 }
 
 .badge-running {
   background-color: var(--success-surface);
-  color: #34d399;
+  color: var(--success);
 }
 
 .badge-stopped {
-  background-color: rgba(148, 163, 184, 0.15);
-  color: #94a3b8;
+  background-color: var(--bg-surface-raised);
+  color: var(--text-muted);
 }
 
 .badge-danger {
   background-color: var(--danger-surface);
-  color: #f87171;
+  color: var(--danger);
 }
 
 /* Alert Component */
@@ -192,14 +196,14 @@ a:hover {
 
 .alert-error {
   background-color: var(--danger-surface);
-  border: 1px solid rgba(239, 68, 68, 0.3);
-  color: #fca5a5;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  color: var(--danger);
 }
 
 .alert-success {
   background-color: var(--success-surface);
-  border: 1px solid rgba(16, 185, 129, 0.3);
-  color: #6ee7b7;
+  border: 1px solid color-mix(in srgb, var(--success) 35%, transparent);
+  color: var(--success);
 }
 
 /* Table Component */

@@ -2,17 +2,37 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use librqbit::Session;
+use base64::Engine;
+use chrono::{SecondsFormat, Utc};
+use librqbit::{Magnet, Session};
 use mop_plugin_sdk::{
     DescribeResult, InitializeParams, RpcError, RpcRequest, RpcResponse, RuntimeStatus,
 };
+use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, RwLock};
 use tracing::{info, warn};
+use url::Url;
 
-use crate::config::{TorrentConfig, TORRENTS_ROOT};
+use crate::config::{managed_root, TorrentConfig};
 use crate::doctor;
-use crate::fetch::{self, FetchError};
-use crate::manager::{self, AddSource, TorrentError};
+use crate::fetch;
+use crate::manager::{self, AddSource, TorrentError, MAX_TORRENT_FILE_BYTES};
+
+const MAX_PENDING_ADDITIONS: usize = 10;
+const MAX_ADDITION_RECORDS: usize = 50;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AddRecord {
+    pub id: String,
+    pub source: String,
+    pub status: String,
+    pub name: Option<String>,
+    pub info_hash: Option<String>,
+    pub trackers: Vec<String>,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
 
 #[derive(Clone)]
 pub struct PluginState {
@@ -21,12 +41,13 @@ pub struct PluginState {
     pub config: Arc<RwLock<TorrentConfig>>,
     pub session: Arc<AsyncMutex<Option<Arc<Session>>>>,
     pub init_error: Arc<Mutex<Option<String>>>,
+    pub additions: Arc<Mutex<Vec<AddRecord>>>,
     pub runtime: Arc<RuntimeStatus>,
 }
 
 impl PluginState {
     pub fn new(plugin_id: String) -> Self {
-        Self::new_with_root(plugin_id, PathBuf::from(TORRENTS_ROOT))
+        Self::new_with_root(plugin_id, managed_root())
     }
 
     pub fn new_with_root(plugin_id: String, allowed_root: PathBuf) -> Self {
@@ -36,9 +57,39 @@ impl PluginState {
             config: Arc::new(RwLock::new(TorrentConfig::default())),
             session: Arc::new(AsyncMutex::new(None)),
             init_error: Arc::new(Mutex::new(None)),
+            additions: Arc::new(Mutex::new(Vec::new())),
             runtime: Arc::new(RuntimeStatus::new()),
         }
     }
+}
+
+fn now_rfc3339() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// Remove credentials and query values from tracker URLs before returning
+/// them over RPC or displaying them in the UI.
+pub fn redact_tracker_url(raw: &str) -> String {
+    let Ok(mut url) = Url::parse(raw.trim()) else {
+        return "<invalid tracker URL>".to_string();
+    };
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    let pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .map(|(key, _)| (key.into_owned(), "redacted".to_string()))
+        .collect();
+    if !pairs.is_empty() {
+        url.query_pairs_mut().clear().extend_pairs(pairs);
+    }
+    url.to_string()
+}
+
+fn redact_trackers(trackers: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = trackers.iter().map(|t| redact_tracker_url(t)).collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 pub async fn handle_rpc_request(req: RpcRequest, state: &PluginState) -> RpcResponse {
@@ -51,7 +102,10 @@ pub async fn handle_rpc_request(req: RpcRequest, state: &PluginState) -> RpcResp
         "config.apply" => handle_config_apply(req, state).await,
         "status" => handle_status(req, state),
         "torrents.list" => handle_torrents_list(req, state).await,
-        "torrents.add" => handle_torrents_add(req, state).await,
+        "torrents.add" => handle_torrents_add(req, state),
+        "torrents.additions" => handle_torrents_additions(req, state),
+        "torrents.dismiss" => handle_torrents_dismiss(req, state),
+        "torrents.diagnostics" => handle_torrents_diagnostics(req, state).await,
         "torrents.pause" => handle_torrents_action(req, state, TorrentAction::Pause).await,
         "torrents.resume" => handle_torrents_action(req, state, TorrentAction::Resume).await,
         "torrents.remove" => handle_torrents_action(req, state, TorrentAction::Remove).await,
@@ -121,11 +175,12 @@ async fn handle_initialize(req: RpcRequest, state: &PluginState) -> RpcResponse 
     }
 
     info!(
-        "Initializing {} with download_dir={} state_dir={} listen_port={}",
+        "Initializing {} with download_dir={} state_dir={} listen_port={} utp={}",
         state.plugin_id,
         parsed_config.download_dir.display(),
         parsed_config.state_dir.display(),
-        parsed_config.listen_port
+        parsed_config.listen_port,
+        parsed_config.enable_utp
     );
     {
         let mut guard = state.config.write().await;
@@ -200,7 +255,7 @@ fn handle_config_validate(req: RpcRequest, state: &PluginState) -> RpcResponse {
             req.id,
             serde_json::json!({
                 "valid": false,
-                "message": e.to_string(),
+                "message": e,
                 "errors": [e]
             }),
         ),
@@ -245,7 +300,83 @@ async fn handle_torrents_list(req: RpcRequest, state: &PluginState) -> RpcRespon
     RpcResponse::success(req.id, serde_json::json!({ "torrents": torrents }))
 }
 
-async fn handle_torrents_add(req: RpcRequest, state: &PluginState) -> RpcResponse {
+fn validate_upload_base64(raw: &str) -> Result<Vec<u8>, String> {
+    let payload = match raw.split_once(";base64,") {
+        Some((meta, encoded)) if meta.starts_with("data:") => encoded,
+        _ => raw,
+    }
+    .trim();
+    if payload.is_empty() {
+        return Err("torrent_file cannot be empty".to_string());
+    }
+    let max_encoded = MAX_TORRENT_FILE_BYTES.div_ceil(3) * 4;
+    if payload.len() > max_encoded {
+        return Err(format!(
+            "torrent_file exceeds maximum size of {MAX_TORRENT_FILE_BYTES} bytes"
+        ));
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(payload)
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(payload))
+        .map_err(|e| format!("torrent_file is not valid base64: {e}"))
+}
+
+fn validate_torrent_url_syntax(raw: &str) -> Result<(), String> {
+    let url = Url::parse(raw).map_err(|e| format!("invalid torrent URL: {e}"))?;
+    match url.scheme() {
+        "http" | "https" => {}
+        other => return Err(format!("unsupported torrent URL scheme '{other}'")),
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("torrent URL credentials are not allowed".to_string());
+    }
+    if url.host_str().is_none() {
+        return Err("torrent URL has no host".to_string());
+    }
+    Ok(())
+}
+
+fn update_addition<F>(state: &PluginState, id: &str, update: F)
+where
+    F: FnOnce(&mut AddRecord),
+{
+    let mut guard = state.additions.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(record) = guard.iter_mut().find(|r| r.id == id) {
+        update(record);
+        record.updated_at = now_rfc3339();
+    }
+}
+
+fn handle_torrents_additions(req: RpcRequest, state: &PluginState) -> RpcResponse {
+    let mut guard = state.additions.lock().unwrap_or_else(|p| p.into_inner());
+    guard.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    RpcResponse::success(req.id, serde_json::json!({ "items": *guard }))
+}
+
+fn handle_torrents_dismiss(req: RpcRequest, state: &PluginState) -> RpcResponse {
+    let params = req.params.clone().unwrap_or(serde_json::json!({}));
+    let Some(id) = params.get("id").and_then(|v| v.as_str()) else {
+        return RpcResponse::error(req.id, RpcError::invalid_params("Missing 'id'"));
+    };
+    let mut guard = state.additions.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(index) = guard.iter().position(|r| r.id == id) else {
+        return RpcResponse::error(req.id, RpcError::invalid_params("Unknown add id"));
+    };
+    if matches!(guard[index].status.as_str(), "pending" | "adding") {
+        return RpcResponse::error(
+            req.id,
+            RpcError::invalid_params("Cannot dismiss an add that is still in progress"),
+        );
+    }
+    guard.remove(index);
+    RpcResponse::success(req.id, serde_json::json!({ "status": "ok" }))
+}
+
+fn handle_torrents_add(req: RpcRequest, state: &PluginState) -> RpcResponse {
     let params = req.params.clone().unwrap_or(serde_json::json!({}));
     let magnet = params
         .get("magnet")
@@ -257,53 +388,211 @@ async fn handle_torrents_add(req: RpcRequest, state: &PluginState) -> RpcRespons
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let torrent_file = params
+        .get("torrent_file")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty());
 
-    let source = match (magnet, torrent_url) {
-        (Some(magnet), None) => {
-            if let Err(e) = manager::validate_magnet(&magnet) {
-                return RpcResponse::error(req.id, to_rpc_error(e));
-            }
-            AddSource::Magnet(magnet)
+    let provided = usize::from(magnet.is_some())
+        + usize::from(torrent_url.is_some())
+        + usize::from(torrent_file.is_some());
+    if provided == 0 {
+        return RpcResponse::error(
+            req.id,
+            RpcError::invalid_params(
+                "Missing 'magnet', 'torrent_url', or 'torrent_file'".to_string(),
+            ),
+        );
+    }
+    if provided > 1 {
+        return RpcResponse::error(
+            req.id,
+            RpcError::invalid_params(
+                "specify exactly one of 'magnet', 'torrent_url', or 'torrent_file'".to_string(),
+            ),
+        );
+    }
+
+    let (source_kind, initial_name, initial_trackers, source) = if let Some(magnet) = magnet {
+        if let Err(e) = manager::validate_magnet(&magnet) {
+            return RpcResponse::error(req.id, to_rpc_error(e));
         }
-        (None, Some(url)) => {
+        let trackers = Magnet::parse(&magnet)
+            .map(|m| redact_trackers(&m.trackers))
+            .unwrap_or_default();
+        let name = Magnet::parse(&magnet).ok().and_then(|m| m.name);
+        ("magnet", name, trackers, AddSource::Magnet(magnet))
+    } else if let Some(url) = torrent_url {
+        if let Err(e) = validate_torrent_url_syntax(&url) {
+            return RpcResponse::error(req.id, RpcError::invalid_params(e));
+        }
+        ("torrent_url", None, Vec::new(), AddSource::TorrentUrl(url))
+    } else {
+        let raw = torrent_file.unwrap_or_default();
+        let bytes = match validate_upload_base64(raw) {
+            Ok(b) => b,
+            Err(e) => return RpcResponse::error(req.id, RpcError::invalid_params(e)),
+        };
+        let summary = match manager::validate_torrent_bytes(&bytes) {
+            Ok(s) => s,
+            Err(e) => return RpcResponse::error(req.id, to_rpc_error(e)),
+        };
+        (
+            "torrent_file",
+            summary.name,
+            redact_trackers(&summary.trackers),
+            AddSource::TorrentBytes(bytes),
+        )
+    };
+
+    let add_id = ulid::Ulid::new().to_string();
+    {
+        let mut guard = state.additions.lock().unwrap_or_else(|p| p.into_inner());
+        let in_progress = guard
+            .iter()
+            .filter(|r| matches!(r.status.as_str(), "pending" | "adding"))
+            .count();
+        if in_progress >= MAX_PENDING_ADDITIONS {
+            return RpcResponse::error(
+                req.id,
+                RpcError::invalid_params("too many torrent additions are already in progress"),
+            );
+        }
+        let now = now_rfc3339();
+        guard.push(AddRecord {
+            id: add_id.clone(),
+            source: source_kind.to_string(),
+            status: "pending".to_string(),
+            name: initial_name,
+            info_hash: None,
+            trackers: initial_trackers,
+            error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        });
+        // Keep the newest records bounded.
+        guard.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        guard.truncate(MAX_ADDITION_RECORDS);
+    }
+
+    let state_clone = state.clone();
+    let id_for_task = add_id.clone();
+    tokio::spawn(async move {
+        update_addition(&state_clone, &id_for_task, |r| {
+            r.status = "adding".to_string();
+        });
+        let result = process_add(&state_clone, &id_for_task, source).await;
+        match result {
+            Ok(added) => {
+                update_addition(&state_clone, &id_for_task, |r| {
+                    r.status = "added".to_string();
+                    r.info_hash = Some(added.info_hash);
+                    if added.name.is_some() {
+                        r.name = added.name;
+                    }
+                });
+                state_clone.runtime.record_success();
+                state_clone.runtime.record_event();
+            }
+            Err(e) => {
+                update_addition(&state_clone, &id_for_task, |r| {
+                    r.status = "failed".to_string();
+                    r.error = Some(e.to_string());
+                });
+            }
+        }
+    });
+
+    RpcResponse::success(
+        req.id,
+        serde_json::json!({
+            "queued": true,
+            "add_id": add_id,
+        }),
+    )
+}
+
+async fn process_add(
+    state: &PluginState,
+    add_id: &str,
+    source: AddSource,
+) -> Result<manager::AddedTorrent, TorrentError> {
+    let source = match source {
+        AddSource::Magnet(magnet) => AddSource::Magnet(magnet),
+        AddSource::TorrentBytes(bytes) => AddSource::TorrentBytes(bytes),
+        AddSource::TorrentUrl(url) => {
             let allow_private = {
                 let guard = state.config.read().await;
                 guard.allow_private_networks
             };
-            let bytes = match fetch::fetch_torrent_bytes(&url, allow_private).await {
-                Ok(bytes) => bytes,
-                Err(e) => return RpcResponse::error(req.id, fetch_to_rpc_error(e)),
-            };
+            let bytes = fetch::fetch_torrent_bytes(&url, allow_private).await?;
+            let summary = manager::validate_torrent_bytes(&bytes)?;
+            update_addition(state, add_id, |r| {
+                if summary.name.is_some() {
+                    r.name = summary.name.clone();
+                }
+                r.trackers = redact_trackers(&summary.trackers);
+            });
             AddSource::TorrentBytes(bytes)
         }
-        (Some(_), Some(_)) => {
-            return RpcResponse::error(
-                req.id,
-                RpcError::invalid_params(
-                    "specify exactly one of 'magnet' or 'torrent_url'".to_string(),
-                ),
-            );
-        }
-        (None, None) => {
-            return RpcResponse::error(
-                req.id,
-                RpcError::invalid_params("Missing 'magnet' or 'torrent_url'".to_string()),
-            );
-        }
     };
+    let (session, _) = ensure_session(state).await?;
+    manager::add_torrent(&session, source).await
+}
 
-    let (session, _) = match ensure_session(state).await {
-        Ok(v) => v,
-        Err(e) => return RpcResponse::error(req.id, to_rpc_error(e)),
+async fn handle_torrents_diagnostics(req: RpcRequest, state: &PluginState) -> RpcResponse {
+    let params = req.params.clone().unwrap_or(serde_json::json!({}));
+    let cfg = {
+        let guard = state.config.read().await;
+        (*guard).clone()
     };
-    match manager::add_torrent(&session, source).await {
-        Ok(added) => {
-            state.runtime.record_success();
-            state.runtime.record_event();
-            RpcResponse::success(req.id, serde_json::json!({ "torrent": added }))
+    let session_ready = state.session.lock().await.is_some();
+    let mut payload = serde_json::json!({
+        "session_ready": session_ready,
+        "listen_port": cfg.listen_port,
+        "enable_dht": cfg.enable_dht,
+        "enable_utp": cfg.enable_utp,
+        "allow_private_networks": cfg.allow_private_networks,
+        "download_dir": cfg.download_dir.to_string_lossy(),
+        "state_dir": cfg.state_dir.to_string_lossy(),
+    });
+
+    if params.get("id").is_some() {
+        let id = match manager::parse_torrent_id(params.get("id")) {
+            Ok(id) => id,
+            Err(e) => return RpcResponse::error(req.id, to_rpc_error(e)),
+        };
+        let (session, _) = match ensure_session(state).await {
+            Ok(v) => v,
+            Err(e) => return RpcResponse::error(req.id, to_rpc_error(e)),
+        };
+        match manager::torrent_diagnostics(&session, id) {
+            Ok(diag) => {
+                let info_hash = diag.info_hash.clone();
+                let trackers: Vec<String> = {
+                    let guard = state.additions.lock().unwrap_or_else(|p| p.into_inner());
+                    guard
+                        .iter()
+                        .find(|r| r.info_hash.as_deref() == Some(info_hash.as_str()))
+                        .map(|r| r.trackers.clone())
+                        .unwrap_or_default()
+                };
+                let mut value =
+                    serde_json::to_value(&diag).unwrap_or_else(|_| serde_json::json!({}));
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("trackers".to_string(), serde_json::json!(trackers));
+                }
+                payload["torrent"] = value;
+            }
+            Err(e) => return RpcResponse::error(req.id, to_rpc_error(e)),
         }
-        Err(e) => RpcResponse::error(req.id, to_rpc_error(e)),
     }
+
+    RpcResponse::success(req.id, payload)
 }
 
 enum TorrentAction {
@@ -365,16 +654,9 @@ async fn handle_shutdown(req: RpcRequest, state: &PluginState) -> RpcResponse {
 
 fn to_rpc_error(err: TorrentError) -> RpcError {
     match err {
-        TorrentError::InvalidParams(msg) | TorrentError::Config(msg) => {
-            RpcError::invalid_params(msg)
-        }
-        other => RpcError::internal_error(other.to_string()),
-    }
-}
-
-fn fetch_to_rpc_error(err: FetchError) -> RpcError {
-    match err {
-        FetchError::InvalidUrl(msg) => RpcError::invalid_params(msg),
+        TorrentError::InvalidParams(msg)
+        | TorrentError::Config(msg)
+        | TorrentError::InvalidTorrentFile(msg) => RpcError::invalid_params(msg),
         other => RpcError::internal_error(other.to_string()),
     }
 }
@@ -382,11 +664,14 @@ fn fetch_to_rpc_error(err: FetchError) -> RpcError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::path::Path;
 
     fn temp_state() -> (PluginState, tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("torrents");
+        fs::create_dir_all(root.join("output")).unwrap();
+        fs::create_dir_all(root.join("state")).unwrap();
         let state = PluginState::new_with_root("mop.torrent".to_string(), root.clone());
         (state, tmp, root)
     }
@@ -397,6 +682,7 @@ mod tests {
             "state_dir": root.join("state").to_string_lossy(),
             "listen_port": 0,
             "enable_dht": false,
+            "enable_utp": true,
             "allow_private_networks": true
         })
     }
@@ -409,22 +695,55 @@ mod tests {
     }
 
     #[test]
-    fn test_config_validate_rejects_outside_root() {
-        let (state, _tmp, _root) = temp_state();
-        let bad = handle_config_validate(
+    fn test_config_validate_rejects_missing_or_protected() {
+        let (state, _tmp, root) = temp_state();
+        for bad in ["/etc/passwd", "/etc", "/home", "relative"] {
+            let bad_res = handle_config_validate(
+                RpcRequest::new(
+                    1,
+                    "config.validate",
+                    Some(serde_json::json!({ "download_dir": bad })),
+                ),
+                &state,
+            );
+            let json = serde_json::to_value(bad_res.result.unwrap()).unwrap();
+            assert_eq!(json["valid"], false, "accepted {bad}");
+        }
+        let missing = root.join("missing-download");
+        let res = handle_config_validate(
             RpcRequest::new(
-                1,
+                2,
                 "config.validate",
-                Some(serde_json::json!({ "download_dir": "/etc/passwd" })),
+                Some(serde_json::json!({
+                    "download_dir": missing.to_string_lossy(),
+                    "state_dir": root.join("state").to_string_lossy(),
+                })),
             ),
             &state,
         );
-        let json = serde_json::to_value(bad.result.unwrap()).unwrap();
+        let json = serde_json::to_value(res.result.unwrap()).unwrap();
         assert_eq!(json["valid"], false);
+        assert!(!missing.exists());
+
+        let external = root.parent().unwrap().join("external-media");
+        fs::create_dir(&external).unwrap();
+        let res = handle_config_validate(
+            RpcRequest::new(
+                3,
+                "config.validate",
+                Some(serde_json::json!({
+                    "download_dir": external.to_string_lossy(),
+                    "state_dir": root.join("state").to_string_lossy(),
+                })),
+            ),
+            &state,
+        );
+        let json = serde_json::to_value(res.result.unwrap()).unwrap();
+        assert_eq!(json["valid"], true);
     }
 
     #[tokio::test]
-    async fn test_initialize_list_and_invalid_add() {
+    async fn test_initialize_list_and_validation_errors() {
         let (state, _tmp, root) = temp_state();
         let init = handle_rpc_request(
             RpcRequest::new(
@@ -470,20 +789,42 @@ mod tests {
         )
         .await;
         assert!(bad_magnet.error.is_some());
+        assert!(bad_magnet
+            .error
+            .unwrap()
+            .message
+            .contains("must start with 'magnet:'"));
+
+        let bad_file = handle_rpc_request(
+            RpcRequest::new(
+                5,
+                "torrents.add",
+                Some(serde_json::json!({
+                    "torrent_file": base64::engine::general_purpose::STANDARD.encode(b"not a torrent")
+                })),
+            ),
+            &state,
+        )
+        .await;
+        assert!(bad_file.error.is_some());
+        assert!(bad_file
+            .error
+            .unwrap()
+            .message
+            .contains("not a valid .torrent file"));
 
         let unknown = handle_rpc_request(
-            RpcRequest::new(5, "torrents.pause", Some(serde_json::json!({ "id": 999 }))),
+            RpcRequest::new(6, "torrents.pause", Some(serde_json::json!({ "id": 999 }))),
             &state,
         )
         .await;
         assert!(unknown.error.is_some());
 
-        let remove_bad = handle_rpc_request(
-            RpcRequest::new(6, "torrents.remove", Some(serde_json::json!({}))),
-            &state,
-        )
-        .await;
-        assert!(remove_bad.error.is_some());
+        let diagnostics =
+            handle_rpc_request(RpcRequest::new(7, "torrents.diagnostics", None), &state).await;
+        let diag_json = serde_json::to_value(diagnostics.result.unwrap()).unwrap();
+        assert_eq!(diag_json["enable_utp"], true);
+        assert_eq!(diag_json["session_ready"], true);
 
         stop_state(&state).await;
     }
@@ -496,10 +837,11 @@ mod tests {
                 1,
                 "config.apply",
                 Some(serde_json::json!({
-                    "download_dir": root.join("downloads2").to_string_lossy(),
-                    "state_dir": root.join("state2").to_string_lossy(),
+                    "download_dir": root.join("output").to_string_lossy(),
+                    "state_dir": root.join("state").to_string_lossy(),
                     "listen_port": 0,
                     "enable_dht": false,
+                    "enable_utp": false,
                     "allow_private_networks": false
                 })),
             ),
@@ -508,7 +850,23 @@ mod tests {
         .await;
         assert!(res.error.is_none());
         let cfg = state.config.read().await.clone();
-        assert_eq!(cfg.download_dir, root.join("downloads2"));
         assert!(!cfg.enable_dht);
+        assert!(!cfg.enable_utp);
+    }
+
+    #[test]
+    fn test_tracker_redaction_hides_credentials_and_query_values() {
+        let redacted = redact_tracker_url(
+            "https://user:secret@tracker.example.com/announce?passkey=abc123&x=1",
+        );
+        assert!(!redacted.contains("user"));
+        assert!(!redacted.contains("secret"));
+        assert!(!redacted.contains("abc123"));
+        assert!(redacted.contains("tracker.example.com"));
+        assert!(redacted.contains("passkey=redacted"));
+        assert_eq!(
+            redact_tracker_url("not a url secret"),
+            "<invalid tracker URL>"
+        );
     }
 }

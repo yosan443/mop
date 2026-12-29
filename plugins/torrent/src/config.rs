@@ -1,20 +1,39 @@
 use std::path::{Path, PathBuf};
 
+use mop_plugin_sdk::path_policy::validate_existing_dir;
 use serde::{Deserialize, Serialize};
 
-use crate::paths::normalize;
-
 pub const TORRENTS_ROOT: &str = "/var/lib/mop/torrents";
-pub const DEFAULT_DOWNLOAD_DIR: &str = "/var/lib/mop/torrents/output";
-pub const DEFAULT_STATE_DIR: &str = "/var/lib/mop/torrents/state";
 pub const DEFAULT_LISTEN_PORT: u16 = 4240;
 
+/// Managed root for torrent state. Debug builds honor a test-only override
+/// so end-to-end tests never touch production directories.
+pub fn managed_root() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Ok(value) = std::env::var("MOP_TEST_TORRENT_MANAGED_ROOT") {
+        if !value.trim().is_empty() {
+            return PathBuf::from(value);
+        }
+    }
+    PathBuf::from(TORRENTS_ROOT)
+}
+
+fn default_listen_port() -> u16 {
+    #[cfg(debug_assertions)]
+    if let Ok(value) = std::env::var("MOP_TEST_TORRENT_LISTEN_PORT") {
+        if let Ok(port) = value.trim().parse::<u16>() {
+            return port;
+        }
+    }
+    DEFAULT_LISTEN_PORT
+}
+
 fn default_download_dir() -> PathBuf {
-    PathBuf::from(DEFAULT_DOWNLOAD_DIR)
+    managed_root().join("output")
 }
 
 fn default_state_dir() -> PathBuf {
-    PathBuf::from(DEFAULT_STATE_DIR)
+    managed_root().join("state")
 }
 
 /// Runtime configuration for mop-plugin-torrent.
@@ -25,6 +44,7 @@ pub struct TorrentConfig {
     pub state_dir: PathBuf,
     pub listen_port: u16,
     pub enable_dht: bool,
+    pub enable_utp: bool,
     pub allow_private_networks: bool,
 }
 
@@ -33,73 +53,50 @@ impl Default for TorrentConfig {
         TorrentConfig {
             download_dir: default_download_dir(),
             state_dir: default_state_dir(),
-            listen_port: DEFAULT_LISTEN_PORT,
+            listen_port: default_listen_port(),
             enable_dht: true,
+            enable_utp: true,
             allow_private_networks: false,
         }
     }
 }
 
 impl TorrentConfig {
+    /// Validate that both directories already exist and are safe. `state_dir`
+    /// must stay under the managed root; `download_dir` may be an existing
+    /// external directory subject to the strict path policy (no symlinks,
+    /// no protected system directories, no automatic creation).
     pub fn validate_layout_in_root(&self, root: &Path) -> Result<(), String> {
-        let root_norm = normalize(root);
+        let root_canon = validate_existing_dir(root)
+            .map_err(|e| format!("managed torrent root {} must exist: {e}", root.display()))?;
 
-        for (name, dir) in [
-            ("download_dir", &self.download_dir),
-            ("state_dir", &self.state_dir),
-        ] {
-            if !dir.is_absolute() {
-                return Err(format!(
-                    "{name} ({}) must be an absolute path",
-                    dir.display()
-                ));
-            }
-            let dir_norm = normalize(dir);
-            if !dir_norm.starts_with(&root_norm) {
-                return Err(format!(
-                    "{name} ({}) must be inside {}",
-                    dir_norm.display(),
-                    root_norm.display()
-                ));
-            }
-        }
-
-        let download_norm = normalize(&self.download_dir);
-        let state_norm = normalize(&self.state_dir);
-        if download_norm.starts_with(&state_norm) || state_norm.starts_with(&download_norm) {
+        let state =
+            validate_existing_dir(&self.state_dir).map_err(|e| format!("state_dir: {e}"))?;
+        if !state.starts_with(&root_canon) {
             return Err(format!(
-                "download_dir ({}) and state_dir ({}) must not overlap",
-                download_norm.display(),
-                state_norm.display()
+                "state_dir ({}) must be inside {}",
+                state.display(),
+                root_canon.display()
             ));
         }
 
-        let root_existing = root_norm.canonicalize().ok();
-        for (name, dir) in [
-            ("download_dir", &self.download_dir),
-            ("state_dir", &self.state_dir),
-        ] {
-            if dir.exists() {
-                let canonical = dir
-                    .canonicalize()
-                    .map_err(|e| format!("cannot canonicalize {name}: {e}"))?;
-                if let Some(root_canon) = &root_existing {
-                    if !canonical.starts_with(root_canon) {
-                        return Err(format!(
-                            "{name} ({}) escapes {} after resolving symlinks",
-                            canonical.display(),
-                            root_canon.display()
-                        ));
-                    }
-                }
-            }
+        let download =
+            validate_existing_dir(&self.download_dir).map_err(|e| format!("download_dir: {e}"))?;
+        if download.starts_with(&state) || state.starts_with(&download) {
+            return Err(format!(
+                "download_dir ({}) and state_dir ({}) must not overlap",
+                download.display(),
+                state.display()
+            ));
         }
-
         Ok(())
     }
 
-    /// JSON Schema definition for config.schema RPC
+    /// JSON Schema definition for config.schema RPC.
     pub fn json_schema() -> serde_json::Value {
+        let root = managed_root();
+        let default_download = root.join("output").to_string_lossy().into_owned();
+        let default_state = root.join("state").to_string_lossy().into_owned();
         serde_json::json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "title": "TorrentConfig",
@@ -108,22 +105,22 @@ impl TorrentConfig {
                 "download_dir": {
                     "type": "string",
                     "format": "path",
-                    "default": DEFAULT_DOWNLOAD_DIR,
+                    "default": default_download,
                     "title": "Download directory",
-                    "description": "Destination directory for downloaded torrent files (inside /var/lib/mop/torrents)"
+                    "description": "Existing destination directory for downloaded files. External directories are allowed when already present, writable by the plugin user, free of symlinks, and not protected system locations. The directory is never created automatically."
                 },
                 "state_dir": {
                     "type": "string",
                     "format": "path",
-                    "default": DEFAULT_STATE_DIR,
+                    "default": default_state,
                     "title": "State directory",
-                    "description": "Directory for librqbit session persistence (inside /var/lib/mop/torrents, must not overlap download_dir)"
+                    "description": "Existing directory for librqbit session persistence (must be inside the managed torrents root and must not overlap download_dir; never created automatically)"
                 },
                 "listen_port": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 65535,
-                    "default": DEFAULT_LISTEN_PORT,
+                    "default": default_listen_port(),
                     "title": "Listen port",
                     "description": "BitTorrent peer listen port (0 lets the OS choose a free port)"
                 },
@@ -132,6 +129,12 @@ impl TorrentConfig {
                     "default": true,
                     "title": "Enable DHT",
                     "description": "Enable the DHT for peer discovery"
+                },
+                "enable_utp": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Enable uTP",
+                    "description": "Enable uTP peer connections in addition to TCP. Disable for TCP-only compatibility."
                 },
                 "allow_private_networks": {
                     "type": "boolean",
@@ -147,90 +150,100 @@ impl TorrentConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use std::fs;
+    use std::os::unix::fs::symlink;
 
-    fn validate_layout(cfg: &TorrentConfig) -> Result<(), String> {
-        cfg.validate_layout_in_root(Path::new(TORRENTS_ROOT))
+    fn workspace() -> (tempfile::TempDir, PathBuf, TorrentConfig) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("torrents");
+        let output = root.join("output");
+        let state = root.join("state");
+        fs::create_dir_all(&output).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        let cfg = TorrentConfig {
+            download_dir: output,
+            state_dir: state,
+            listen_port: 0,
+            enable_dht: false,
+            enable_utp: true,
+            allow_private_networks: true,
+        };
+        (tmp, root, cfg)
     }
 
     #[test]
-    fn test_config_defaults_and_schema() {
+    fn test_config_schema_matches_fields_and_defaults() {
         let cfg = TorrentConfig::default();
-        assert_eq!(cfg.download_dir, PathBuf::from(DEFAULT_DOWNLOAD_DIR));
-        assert_eq!(cfg.state_dir, PathBuf::from(DEFAULT_STATE_DIR));
-        assert_eq!(cfg.listen_port, DEFAULT_LISTEN_PORT);
         assert!(cfg.enable_dht);
-        assert!(!cfg.allow_private_networks);
-        assert!(validate_layout(&cfg).is_ok());
-
-        let cfg_value = serde_json::to_value(&cfg).unwrap();
+        assert!(cfg.enable_utp);
         let schema = TorrentConfig::json_schema();
-        let props = schema.get("properties").unwrap().as_object().unwrap();
-        for key in cfg_value.as_object().unwrap().keys() {
-            assert!(
-                props.contains_key(key),
-                "schema must describe every config field, missing: {key}"
-            );
+        let props = schema["properties"].as_object().unwrap();
+        let value = serde_json::to_value(&cfg).unwrap();
+        for key in value.as_object().unwrap().keys() {
+            assert!(props.contains_key(key), "schema missing {key}");
         }
         assert_eq!(props["download_dir"]["format"], "path");
         assert_eq!(props["state_dir"]["format"], "path");
+        assert_eq!(props["enable_utp"]["default"], true);
     }
 
     #[test]
-    fn test_deserialization_preserves_explicit_settings() {
-        let input = serde_json::json!({
-            "download_dir": "/var/lib/mop/torrents/files",
-            "state_dir": "/var/lib/mop/torrents/state2",
-            "listen_port": 6881,
-            "enable_dht": false,
-            "allow_private_networks": true,
-        });
-        let cfg: TorrentConfig = serde_json::from_value(input).unwrap();
-        assert_eq!(
-            cfg.download_dir,
-            PathBuf::from("/var/lib/mop/torrents/files")
-        );
-        assert_eq!(cfg.state_dir, PathBuf::from("/var/lib/mop/torrents/state2"));
-        assert_eq!(cfg.listen_port, 6881);
-        assert!(!cfg.enable_dht);
-        assert!(cfg.allow_private_networks);
-        assert!(validate_layout(&cfg).is_ok());
-    }
-
-    #[test]
-    fn test_layout_rejects_outside_root_and_overlap() {
-        let mut cfg = TorrentConfig::default();
-        for bad in [
-            "/srv/torrents",
-            "/var/lib/mop/torrents/../manga",
-            "/var/lib/mop/torrents-evil",
-            "relative",
-        ] {
-            cfg.download_dir = PathBuf::from(bad);
-            assert!(validate_layout(&cfg).is_err(), "expected reject: {bad}");
-        }
-
-        let mut cfg = TorrentConfig::default();
-        cfg.state_dir = PathBuf::from("/var/lib/mop/torrents/output/state");
-        assert!(validate_layout(&cfg).is_err());
-
-        let mut cfg = TorrentConfig::default();
-        cfg.download_dir = PathBuf::from("/var/lib/mop/torrents/state/downloads");
-        assert!(validate_layout(&cfg).is_err());
-    }
-
-    #[test]
-    fn test_layout_uses_injected_root() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("root");
-        let cfg = TorrentConfig {
-            download_dir: root.join("output"),
-            state_dir: root.join("state"),
-            listen_port: 0,
-            enable_dht: false,
-            allow_private_networks: true,
-        };
+    fn test_validate_accepts_existing_managed_and_external_dirs() {
+        let (tmp, root, mut cfg) = workspace();
         assert!(cfg.validate_layout_in_root(&root).is_ok());
-        assert!(validate_layout(&cfg).is_err());
+
+        let external = tmp.path().join("external-media");
+        fs::create_dir(&external).unwrap();
+        cfg.download_dir = external.clone();
+        assert!(cfg.validate_layout_in_root(&root).is_ok());
+        assert_eq!(cfg.download_dir, external);
+    }
+
+    #[test]
+    fn test_validate_rejects_missing_directories_without_creating_them() {
+        let (tmp, root, mut cfg) = workspace();
+        let missing = tmp.path().join("does-not-exist");
+        cfg.download_dir = missing.clone();
+        assert!(cfg.validate_layout_in_root(&root).is_err());
+        assert!(!missing.exists());
+
+        cfg.download_dir = root.join("output");
+        cfg.state_dir = root.join("missing-state");
+        assert!(cfg.validate_layout_in_root(&root).is_err());
+        assert!(!root.join("missing-state").exists());
+    }
+
+    #[test]
+    fn test_validate_rejects_symlinks_protected_paths_and_state_outside() {
+        let (tmp, root, mut cfg) = workspace();
+        let real = tmp.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let link = tmp.path().join("link");
+        symlink(&real, &link).unwrap();
+        cfg.download_dir = link;
+        assert!(cfg.validate_layout_in_root(&root).is_err());
+
+        let outside_state = tmp.path().join("outside-state");
+        fs::create_dir(&outside_state).unwrap();
+        cfg.download_dir = root.join("output");
+        cfg.state_dir = outside_state;
+        assert!(cfg.validate_layout_in_root(&root).is_err());
+
+        for bad in ["/", "/etc", "/home", "/var/lib/mop/plugins", "relative"] {
+            cfg.download_dir = PathBuf::from(bad);
+            cfg.state_dir = root.join("state");
+            assert!(
+                cfg.validate_layout_in_root(&root).is_err(),
+                "accepted {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_validate_rejects_overlap() {
+        let (_tmp, root, mut cfg) = workspace();
+        cfg.download_dir = root.join("state").join("nested");
+        fs::create_dir_all(&cfg.download_dir).unwrap();
+        assert!(cfg.validate_layout_in_root(&root).is_err());
     }
 }

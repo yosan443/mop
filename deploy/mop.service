@@ -17,7 +17,9 @@ RestartSec=5s
 StateDirectory=mop
 StateDirectoryMode=0711
 RuntimeDirectory=mop
-RuntimeDirectoryGroup=mop-ipc
+# RuntimeDirectoryGroup= is not supported by systemd 255 (Ubuntu 24.04).
+# The daemon changes /run/mop to mop:mop-ipc (0750) at startup so confined
+# plugin users can traverse it and reach /run/mop/plugins.
 RuntimeDirectoryMode=0750
 
 # Hardening Directives (SPEC.md §5)

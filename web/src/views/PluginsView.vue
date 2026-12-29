@@ -218,7 +218,7 @@ function utcText(ts?: string | null): string {
           :key="plugin.id"
           class="plugin-card"
           :class="{ 'plugin-enabled': plugin.enabled }"
-          :id="`plugin-card-${plugin.id.replace('.', '-')}`"
+          :id="`plugin-card-${plugin.id.replaceAll('.', '-')}`"
         >
           <div class="card-header">
             <div class="plugin-title-group">
@@ -321,7 +321,7 @@ function utcText(ts?: string | null): string {
                 v-if="hasUi(plugin) && (plugin.state === 'running' || plugin.state === 'enabled')"
                 :to="`/plugins/${plugin.id}`"
                 class="btn btn-primary btn-sm"
-                :id="`btn-open-ui-${plugin.id.replace('.', '-')}`"
+                :id="`btn-open-ui-${plugin.id.replaceAll('.', '-')}`"
               >
                 🖥️ UI を開く
               </router-link>
@@ -332,7 +332,7 @@ function utcText(ts?: string | null): string {
                 v-if="isAdmin"
                 class="btn btn-secondary btn-sm"
                 @click="openSettings(plugin)"
-                :id="`btn-settings-${plugin.id.replace('.', '-')}`"
+                :id="`btn-settings-${plugin.id.replaceAll('.', '-')}`"
               >
                 ⚙️ 設定
               </button>
@@ -341,7 +341,7 @@ function utcText(ts?: string | null): string {
                 v-if="isAdmin && !plugin.enabled"
                 class="btn btn-success btn-sm"
                 @click="openEnableModal(plugin)"
-                :id="`btn-enable-${plugin.id.replace('.', '-')}`"
+                :id="`btn-enable-${plugin.id.replaceAll('.', '-')}`"
               >
                 ▶ 有効化
               </button>
@@ -350,7 +350,7 @@ function utcText(ts?: string | null): string {
                 v-if="isAdmin && plugin.enabled"
                 class="btn btn-danger btn-sm"
                 @click="handleDisable(plugin)"
-                :id="`btn-disable-${plugin.id.replace('.', '-')}`"
+                :id="`btn-disable-${plugin.id.replaceAll('.', '-')}`"
               >
                 ⏹ 無効化
               </button>

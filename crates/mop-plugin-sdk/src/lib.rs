@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod path_policy;
+
 #[derive(Debug, Error)]
 pub enum PluginSdkError {
     #[error("Manifest parse error: {0}")]

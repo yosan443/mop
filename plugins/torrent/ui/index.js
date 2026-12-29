@@ -3,16 +3,24 @@
  * Isolated from host internals (no import of Vue, Pinia, or Vue Router).
  * Context: { pluginId, apiBaseUrl, currentUser, theme, callRpc, showNotification }
  */
+const MAX_TORRENT_FILE_BYTES = 10 * 1024 * 1024;
+const POLL_INTERVAL_MS = 20000;
+
 class MopPluginTorrent extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
     this._context = null;
     this._themeHandler = this.onThemeChange.bind(this);
+    this._visibilityHandler = this.onVisibilityChange.bind(this);
     this._pollTimer = null;
     this._torrents = [];
+    this._additions = [];
     this._pendingRemove = null;
     this._refreshing = false;
+    this._selectedFile = null;
+    this._fileReadToken = 0;
+    this._adding = false;
   }
 
   get context() {
@@ -22,23 +30,37 @@ class MopPluginTorrent extends HTMLElement {
   set context(val) {
     this._context = val;
     this.render();
+    if (this.isConnected) {
+      this.startPolling();
+    }
   }
 
   connectedCallback() {
     window.addEventListener('mop:theme', this._themeHandler);
+    document.addEventListener('visibilitychange', this._visibilityHandler);
     this.render();
     this.startPolling();
   }
 
   disconnectedCallback() {
     window.removeEventListener('mop:theme', this._themeHandler);
+    document.removeEventListener('visibilitychange', this._visibilityHandler);
     this.stopPolling();
+    this._fileReadToken += 1;
   }
 
   onThemeChange(e) {
     if (this._context && e.detail && e.detail.theme) {
       this._context.theme = e.detail.theme;
       this.updateTheme();
+    }
+  }
+
+  onVisibilityChange() {
+    if (document.hidden) {
+      this.stopPolling();
+    } else if (this.isConnected) {
+      this.startPolling();
     }
   }
 
@@ -56,9 +78,13 @@ class MopPluginTorrent extends HTMLElement {
 
   startPolling() {
     this.stopPolling();
-    if (!this.canOperate()) return;
+    if (!this.canOperate() || document.hidden) return;
     this.refreshTorrents();
-    this._pollTimer = setInterval(() => this.refreshTorrents(), 2000);
+    this._pollTimer = setInterval(() => {
+      if (!document.hidden) {
+        this.refreshTorrents();
+      }
+    }, POLL_INTERVAL_MS);
   }
 
   stopPolling() {
@@ -79,220 +105,391 @@ class MopPluginTorrent extends HTMLElement {
         :host {
           display: block;
           font-family: inherit;
-          color: var(--text-color, #f1f5f9);
+          color: var(--tp-text);
         }
+        * { box-sizing: border-box; }
         .torrent-plugin-container {
-          background: rgba(30, 41, 59, 0.7);
-          border: 1px solid rgba(255, 255, 255, 0.1);
-          border-radius: 12px;
-          padding: 24px;
-          backdrop-filter: blur(12px);
+          --tp-bg: var(--bg-surface, #171a18);
+          --tp-panel: var(--bg-surface-raised, #1e221f);
+          --tp-inset: var(--bg-app, #111412);
+          --tp-hover: var(--bg-surface-hover, #272c28);
+          --tp-border: var(--border-subtle, #2b302c);
+          --tp-border-strong: var(--border-medium, #414841);
+          --tp-text: var(--text-main, #e3e7e2);
+          --tp-muted: var(--text-muted, #9aa39b);
+          --tp-dim: var(--text-dim, #778178);
+          --tp-accent: var(--primary, #62b28a);
+          --tp-accent-bg: var(--primary-surface, rgba(98, 178, 138, 0.14));
+          --tp-accent-text: var(--primary-button-text, #0b1710);
+          --tp-danger: var(--danger, #e2756b);
+          --tp-danger-bg: var(--danger-surface, rgba(226, 117, 107, 0.14));
+          --tp-success: var(--success, #6cbd8b);
+          --tp-success-bg: var(--success-surface, rgba(108, 189, 139, 0.14));
+          --tp-warning: var(--warning, #d6a85f);
+          --tp-warning-bg: var(--warning-surface, rgba(214, 168, 95, 0.14));
+          background: var(--tp-bg);
+          color: var(--tp-text);
+          border: 1px solid var(--tp-border);
+          border-radius: var(--radius-md, 6px);
+          padding: 1rem;
           display: flex;
           flex-direction: column;
-          gap: 20px;
+          gap: 1rem;
         }
         .torrent-plugin-container[data-theme="light"] {
-          background: rgba(255, 255, 255, 0.9);
-          color: #0f172a;
-          border-color: rgba(0, 0, 0, 0.1);
+          --tp-bg: var(--bg-surface, #fafbf9);
+          --tp-panel: var(--bg-surface-raised, #f2f4f1);
+          --tp-inset: var(--bg-app, #eceeea);
+          --tp-hover: var(--bg-surface-hover, #e5e8e3);
+          --tp-border: var(--border-subtle, #d4d9d3);
+          --tp-border-strong: var(--border-medium, #aab2a9);
+          --tp-text: var(--text-main, #1d2420);
+          --tp-muted: var(--text-muted, #555f58);
+          --tp-dim: var(--text-dim, #6b756d);
+          --tp-accent: var(--primary, #24734d);
+          --tp-accent-bg: var(--primary-surface, rgba(36, 115, 77, 0.1));
+          --tp-accent-text: var(--primary-button-text, #ffffff);
+          --tp-danger: var(--danger, #a53b32);
+          --tp-danger-bg: var(--danger-surface, rgba(165, 59, 50, 0.1));
+          --tp-success: var(--success, #246d3e);
+          --tp-success-bg: var(--success-surface, rgba(36, 109, 62, 0.1));
+          --tp-warning: var(--warning, #8a5a12);
+          --tp-warning-bg: var(--warning-surface, rgba(138, 90, 18, 0.1));
         }
         .header {
           display: flex;
-          align-items: center;
+          align-items: flex-start;
           justify-content: space-between;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-          padding-bottom: 16px;
-        }
-        .torrent-plugin-container[data-theme="light"] .header {
-          border-bottom-color: rgba(0, 0, 0, 0.08);
+          gap: 0.75rem;
+          flex-wrap: wrap;
+          padding-bottom: 0.75rem;
+          border-bottom: 1px solid var(--tp-border);
         }
         .title-group {
           display: flex;
           align-items: center;
-          gap: 12px;
+          gap: 0.65rem;
+          min-width: 0;
         }
-        .icon { font-size: 30px; }
-        h2 { margin: 0; font-size: 1.25rem; font-weight: 600; }
-        p { margin: 0; color: #94a3b8; font-size: 0.88rem; }
-        .torrent-plugin-container[data-theme="light"] p { color: #64748b; }
+        .title-mark {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 30px;
+          height: 30px;
+          flex-shrink: 0;
+          border-radius: var(--radius-sm, 4px);
+          border: 1px solid var(--tp-border-strong);
+          background: var(--tp-accent-bg);
+          color: var(--tp-accent);
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-weight: 700;
+          font-size: 0.85rem;
+        }
+        h2 { margin: 0; font-size: 1.02rem; font-weight: 650; line-height: 1.3; }
+        h3 { margin: 0; font-size: 0.88rem; font-weight: 650; }
+        p { margin: 0; }
+        .subtitle { margin-top: 0.15rem; font-size: 0.76rem; color: var(--tp-muted); }
+        .notice {
+          padding: 0.55rem 0.7rem;
+          border-radius: var(--radius-sm, 4px);
+          font-size: 0.78rem;
+          background: var(--tp-warning-bg);
+          border: 1px solid color-mix(in srgb, var(--tp-warning) 40%, transparent);
+          color: var(--tp-warning);
+        }
         .form-card {
           display: flex;
           flex-direction: column;
-          gap: 14px;
-          padding: 16px;
-          border-radius: 10px;
-          background: rgba(255, 255, 255, 0.03);
-          border: 1px solid rgba(255, 255, 255, 0.08);
+          gap: 0.75rem;
+          padding: 0.85rem;
+          border-radius: var(--radius-md, 6px);
+          background: var(--tp-panel);
+          border: 1px solid var(--tp-border);
         }
-        .torrent-plugin-container[data-theme="light"] .form-card {
-          background: #f8fafc;
-          border-color: #e2e8f0;
+        .form-row {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 0.75rem;
         }
-        .form-group { display: flex; flex-direction: column; gap: 6px; }
-        label { font-size: 0.85rem; font-weight: 500; }
+        .form-group { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
+        label { font-size: 0.76rem; font-weight: 600; color: var(--tp-muted); }
         input[type="text"] {
-          background: rgba(15, 23, 42, 0.6);
-          border: 1px solid rgba(255, 255, 255, 0.12);
-          border-radius: 6px;
-          padding: 8px 12px;
-          color: inherit;
-          font-size: 0.9rem;
+          width: 100%;
+          min-height: 34px;
+          background: var(--tp-inset);
+          border: 1px solid var(--tp-border-strong);
+          border-radius: var(--radius-sm, 4px);
+          padding: 0.45rem 0.6rem;
+          color: var(--tp-text);
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-size: 0.78rem;
+          outline: none;
         }
-        .torrent-plugin-container[data-theme="light"] input[type="text"] {
-          background: #ffffff;
-          border-color: #cbd5e1;
-          color: #0f172a;
+        input[type="text"]:focus {
+          border-color: var(--tp-accent);
+          box-shadow: 0 0 0 2px var(--tp-accent-bg);
         }
-        .actions-row { display: flex; gap: 12px; align-items: center; }
+        input[type="text"]:disabled { opacity: 0.55; cursor: not-allowed; }
+        .file-section {
+          display: flex;
+          flex-direction: column;
+          gap: 0.4rem;
+        }
+        .dropzone {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 0.75rem;
+          flex-wrap: wrap;
+          padding: 0.7rem 0.8rem;
+          border: 1px dashed var(--tp-border-strong);
+          border-radius: var(--radius-sm, 4px);
+          background: var(--tp-inset);
+          cursor: pointer;
+          transition: border-color 0.15s ease, background-color 0.15s ease;
+        }
+        .dropzone:hover,
+        .dropzone.dragover {
+          border-color: var(--tp-accent);
+          background: var(--tp-accent-bg);
+        }
+        .dropzone-text {
+          font-size: 0.76rem;
+          color: var(--tp-muted);
+          line-height: 1.4;
+        }
+        .dropzone-text strong { color: var(--tp-text); font-weight: 600; }
+        input[type="file"] {
+          max-width: 100%;
+          font-size: 0.75rem;
+          color: var(--tp-muted);
+        }
+        input[type="file"]::file-selector-button {
+          background: var(--tp-panel);
+          color: var(--tp-text);
+          border: 1px solid var(--tp-border-strong);
+          border-radius: var(--radius-sm, 4px);
+          padding: 0.35rem 0.6rem;
+          margin-right: 0.5rem;
+          font-size: 0.75rem;
+          cursor: pointer;
+        }
+        .file-info {
+          display: none;
+          align-items: center;
+          justify-content: space-between;
+          gap: 0.5rem;
+          padding: 0.45rem 0.6rem;
+          border: 1px solid var(--tp-border);
+          border-radius: var(--radius-sm, 4px);
+          background: var(--tp-panel);
+          font-size: 0.75rem;
+        }
+        .file-info.visible { display: flex; }
+        .file-info-name {
+          font-family: var(--font-mono, ui-monospace, monospace);
+          overflow-wrap: anywhere;
+          min-width: 0;
+        }
+        .actions-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+        button {
+          font-family: inherit;
+          font-size: 0.78rem;
+          font-weight: 600;
+          border-radius: var(--radius-sm, 4px);
+          padding: 0.45rem 0.75rem;
+          cursor: pointer;
+          border: 1px solid var(--tp-border-strong);
+          background: var(--tp-panel);
+          color: var(--tp-text);
+          transition: background-color 0.15s ease, border-color 0.15s ease;
+        }
+        button:hover:not(:disabled) { background: var(--tp-hover); }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        button:focus-visible, input:focus-visible {
+          outline: 2px solid var(--tp-accent);
+          outline-offset: 2px;
+        }
         button.btn-primary {
-          background: linear-gradient(135deg, #8b5cf6, #7c3aed);
-          color: white;
-          border: none;
-          border-radius: 8px;
-          padding: 10px 18px;
-          font-size: 0.9rem;
-          font-weight: 500;
-          cursor: pointer;
+          background: var(--tp-accent);
+          color: var(--tp-accent-text);
+          border-color: var(--tp-accent);
         }
-        button.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
-        button.btn-secondary {
-          background: rgba(255, 255, 255, 0.1);
-          color: inherit;
-          border: 1px solid rgba(255, 255, 255, 0.1);
-          border-radius: 8px;
-          padding: 6px 12px;
-          font-size: 0.82rem;
-          cursor: pointer;
-        }
-        .torrent-plugin-container[data-theme="light"] button.btn-secondary {
-          background: #e2e8f0;
-          border-color: #cbd5e1;
-          color: #1e293b;
-        }
+        button.btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+        button.btn-secondary { background: var(--tp-panel); }
         button.btn-danger {
-          background: rgba(239, 68, 68, 0.2);
-          color: #f87171;
-          border: 1px solid rgba(239, 68, 68, 0.4);
-          border-radius: 8px;
-          padding: 6px 12px;
-          font-size: 0.82rem;
-          cursor: pointer;
+          background: var(--tp-danger-bg);
+          color: var(--tp-danger);
+          border-color: color-mix(in srgb, var(--tp-danger) 45%, transparent);
         }
-        .notice {
-          padding: 10px 12px;
-          border-radius: 8px;
-          font-size: 0.85rem;
-          background: rgba(245, 158, 11, 0.15);
-          border: 1px solid rgba(245, 158, 11, 0.35);
-          color: #fbbf24;
+        button.btn-danger:hover:not(:disabled) {
+          background: color-mix(in srgb, var(--tp-danger) 22%, transparent);
         }
+        button.btn-xs { padding: 0.28rem 0.5rem; font-size: 0.72rem; }
         .list-header {
           display: flex;
           align-items: center;
           justify-content: space-between;
+          gap: 0.5rem;
         }
-        .torrent-list { display: flex; flex-direction: column; gap: 10px; }
+        .torrent-list { display: flex; flex-direction: column; gap: 0.55rem; }
         .torrent-row {
           display: flex;
           flex-direction: column;
-          gap: 6px;
-          padding: 12px;
-          border-radius: 8px;
-          background: rgba(15, 23, 42, 0.5);
-          border: 1px solid rgba(255, 255, 255, 0.07);
-        }
-        .torrent-plugin-container[data-theme="light"] .torrent-row {
-          background: #ffffff;
-          border-color: #e2e8f0;
+          gap: 0.5rem;
+          padding: 0.75rem;
+          border-radius: var(--radius-md, 6px);
+          background: var(--tp-panel);
+          border: 1px solid var(--tp-border);
+          min-width: 0;
         }
         .torrent-top {
           display: flex;
-          align-items: center;
+          align-items: flex-start;
           justify-content: space-between;
-          gap: 12px;
+          gap: 0.65rem;
+          flex-wrap: wrap;
         }
-        .torrent-title { font-size: 0.9rem; font-weight: 500; word-break: break-all; }
-        .torrent-meta { font-size: 0.78rem; color: #94a3b8; word-break: break-all; }
-        .torrent-plugin-container[data-theme="light"] .torrent-meta { color: #64748b; }
-        .torrent-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+        .torrent-title {
+          font-size: 0.84rem;
+          font-weight: 600;
+          overflow-wrap: anywhere;
+          min-width: 0;
+          flex: 1;
+        }
+        .torrent-actions { display: flex; gap: 0.35rem; align-items: center; flex-wrap: wrap; }
         .badge {
           display: inline-block;
-          padding: 2px 8px;
-          border-radius: 4px;
-          font-size: 0.72rem;
-          font-weight: 600;
+          padding: 0.1rem 0.4rem;
+          border-radius: var(--radius-sm, 4px);
+          font-size: 0.66rem;
+          font-weight: 700;
+          letter-spacing: 0.03em;
+          border: 1px solid transparent;
+          font-family: var(--font-mono, ui-monospace, monospace);
         }
-        .badge-running { background: rgba(59, 130, 246, 0.2); color: #60a5fa; }
-        .badge-initializing { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
-        .badge-paused { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
-        .badge-error { background: rgba(239, 68, 68, 0.2); color: #f87171; }
-        .badge-unknown { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+        .badge-running { background: var(--tp-success-bg); color: var(--tp-success); border-color: color-mix(in srgb, var(--tp-success) 35%, transparent); }
+        .badge-initializing { background: var(--tp-warning-bg); color: var(--tp-warning); border-color: color-mix(in srgb, var(--tp-warning) 35%, transparent); }
+        .badge-paused { background: var(--tp-inset); color: var(--tp-muted); border-color: var(--tp-border); }
+        .badge-error { background: var(--tp-danger-bg); color: var(--tp-danger); border-color: color-mix(in srgb, var(--tp-danger) 35%, transparent); }
+        .badge-unknown { background: var(--tp-inset); color: var(--tp-muted); border-color: var(--tp-border); }
         .progress-bar {
           height: 6px;
           border-radius: 3px;
-          background: rgba(255, 255, 255, 0.08);
+          background: var(--tp-inset);
+          border: 1px solid var(--tp-border);
           overflow: hidden;
         }
         .progress-fill {
           height: 100%;
-          background: linear-gradient(90deg, #8b5cf6, #a78bfa);
+          background: var(--tp-accent);
           transition: width 0.2s ease;
         }
+        .torrent-meta {
+          font-size: 0.72rem;
+          color: var(--tp-muted);
+          overflow-wrap: anywhere;
+          font-variant-numeric: tabular-nums;
+        }
+        .torrent-meta.strong { color: var(--tp-text); }
+        .torrent-meta.error { color: var(--tp-danger); }
         .empty {
-          padding: 14px;
+          padding: 0.85rem;
           text-align: center;
-          color: #94a3b8;
-          font-size: 0.85rem;
+          color: var(--tp-muted);
+          font-size: 0.78rem;
+          border: 1px dashed var(--tp-border);
+          border-radius: var(--radius-md, 6px);
         }
+        .addition-row {
+          display: flex;
+          flex-direction: column;
+          gap: 0.35rem;
+          padding: 0.6rem 0.75rem;
+          border-radius: var(--radius-sm, 4px);
+          background: var(--tp-panel);
+          border: 1px solid var(--tp-border);
+          font-size: 0.74rem;
+        }
+        .addition-top { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }
+        .addition-source { font-family: var(--font-mono, ui-monospace, monospace); color: var(--tp-muted); }
+        .addition-meta { color: var(--tp-muted); overflow-wrap: anywhere; }
+        .addition-meta.error { color: var(--tp-danger); }
+        .badge-pending, .badge-adding { background: var(--tp-warning-bg); color: var(--tp-warning); border-color: color-mix(in srgb, var(--tp-warning) 35%, transparent); }
+        .badge-added { background: var(--tp-success-bg); color: var(--tp-success); border-color: color-mix(in srgb, var(--tp-success) 35%, transparent); }
+        .badge-failed { background: var(--tp-danger-bg); color: var(--tp-danger); border-color: color-mix(in srgb, var(--tp-danger) 35%, transparent); }
+        .diagnostics-box { font-family: var(--font-mono, ui-monospace, monospace); white-space: pre-wrap; }
+        .output-section { display: flex; flex-direction: column; gap: 0.35rem; }
+        .output-label { font-size: 0.74rem; font-weight: 600; color: var(--tp-muted); }
         .output-box {
-          background: rgba(15, 23, 42, 0.7);
-          border: 1px solid rgba(255, 255, 255, 0.08);
-          border-radius: 8px;
-          padding: 14px;
-          font-family: monospace;
-          font-size: 0.85rem;
-          min-height: 70px;
+          background: var(--tp-inset);
+          border: 1px solid var(--tp-border);
+          border-radius: var(--radius-sm, 4px);
+          padding: 0.65rem 0.75rem;
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-size: 0.74rem;
+          min-height: 56px;
+          max-height: 180px;
+          overflow-y: auto;
           white-space: pre-wrap;
-          word-break: break-all;
-          color: #a78bfa;
-        }
-        .torrent-plugin-container[data-theme="light"] .output-box {
-          background: #f8fafc;
-          border-color: #e2e8f0;
-          color: #6d28d9;
+          overflow-wrap: anywhere;
+          color: var(--tp-muted);
         }
         .modal-overlay {
           position: fixed;
           inset: 0;
-          background: rgba(0, 0, 0, 0.55);
+          background: rgba(7, 10, 8, 0.72);
           display: none;
           align-items: center;
           justify-content: center;
           z-index: 1000;
+          padding: 1rem;
         }
         .modal-overlay.open { display: flex; }
         .modal-card {
-          width: min(440px, 90vw);
-          background: #1e293b;
-          color: #f1f5f9;
-          border: 1px solid rgba(255, 255, 255, 0.12);
-          border-radius: 12px;
-          padding: 20px;
+          width: min(440px, 100%);
+          background: var(--tp-bg);
+          color: var(--tp-text);
+          border: 1px solid var(--tp-border-strong);
+          border-radius: var(--radius-md, 6px);
+          padding: 1rem;
           display: flex;
           flex-direction: column;
-          gap: 14px;
+          gap: 0.75rem;
         }
-        .modal-card h3 { margin: 0; font-size: 1.05rem; }
-        .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+        .modal-card h3 { margin: 0; font-size: 0.95rem; }
+        .modal-name {
+          font-size: 0.78rem;
+          color: var(--tp-muted);
+          overflow-wrap: anywhere;
+          font-family: var(--font-mono, ui-monospace, monospace);
+        }
+        .modal-check {
+          display: flex;
+          gap: 0.5rem;
+          align-items: flex-start;
+          font-size: 0.78rem;
+          font-weight: 500;
+          color: var(--tp-text);
+        }
+        .modal-check input { accent-color: var(--tp-danger); margin-top: 0.15rem; }
+        .modal-note { font-size: 0.72rem; color: var(--tp-muted); line-height: 1.45; }
+        .modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap; }
+        @media (max-width: 640px) {
+          .torrent-plugin-container { padding: 0.75rem; }
+          .form-row { grid-template-columns: 1fr; }
+          .dropzone { align-items: flex-start; flex-direction: column; }
+        }
       </style>
 
       <div class="torrent-plugin-container" data-theme="${theme}">
         <div class="header">
           <div class="title-group">
-            <span class="icon">🧲</span>
+            <span class="title-mark" aria-hidden="true">T</span>
             <div>
               <h2>Torrent Client (mop.torrent)</h2>
-              <p>magnet リンクまたは .torrent URL からダウンロードします (librqbit)</p>
+              <p class="subtitle">magnet リンク、.torrent URL、または .torrent ファイルから追加します (librqbit)</p>
             </div>
           </div>
         </div>
@@ -300,46 +497,70 @@ class MopPluginTorrent extends HTMLElement {
         ${operable ? '' : '<div class="notice" data-test="torrent-permission-notice">torrent の追加・操作には operator 以上の権限が必要です。</div>'}
 
         <div class="form-card">
-          <div class="form-group">
-            <label for="torrent-magnet">magnet リンク (どちらか一方):</label>
-            <input type="text" id="torrent-magnet" data-test="torrent-magnet" placeholder="magnet:?xt=urn:btih:..." ${operable ? '' : 'disabled'} />
+          <div class="form-row">
+            <div class="form-group">
+              <label for="torrent-magnet">magnet リンク</label>
+              <input type="text" id="torrent-magnet" data-test="torrent-magnet" placeholder="magnet:?xt=urn:btih:..." ${operable ? '' : 'disabled'} autocomplete="off" />
+            </div>
+            <div class="form-group">
+              <label for="torrent-url">.torrent URL (http / https)</label>
+              <input type="text" id="torrent-url" data-test="torrent-url" placeholder="https://example.com/file.torrent" ${operable ? '' : 'disabled'} autocomplete="off" />
+            </div>
           </div>
-          <div class="form-group">
-            <label for="torrent-url">.torrent URL (http / https、どちらか一方):</label>
-            <input type="text" id="torrent-url" data-test="torrent-url" placeholder="https://example.com/file.torrent" ${operable ? '' : 'disabled'} />
+
+          <div class="file-section">
+            <label for="torrent-file">.torrent ファイル (最大 10 MiB)</label>
+            <div class="dropzone" id="torrent-dropzone" data-test="torrent-dropzone">
+              <span class="dropzone-text"><strong>ここに .torrent をドロップ</strong> または右のボタンから選択</span>
+              <input type="file" id="torrent-file" data-test="torrent-file" accept=".torrent,application/x-bittorrent" ${operable ? '' : 'disabled'} />
+            </div>
+            <div class="file-info" id="torrent-file-info" data-test="torrent-file-info">
+              <span class="file-info-name" id="torrent-file-info-name"></span>
+              <button type="button" id="btn-torrent-file-clear" data-test="btn-torrent-file-clear" class="btn-secondary btn-xs">クリア</button>
+            </div>
           </div>
+
           <div class="actions-row">
-            <button id="btn-torrent-add" data-test="btn-torrent-add" class="btn-primary" ${operable ? '' : 'disabled'}>torrent を追加</button>
+            <button id="btn-torrent-add" data-test="btn-torrent-add" type="button" class="btn-primary" ${operable ? '' : 'disabled'}>torrent を追加</button>
           </div>
+          <p class="subtitle">magnet リンク、URL、ファイルのうち 1 つだけ指定してください。</p>
         </div>
 
         <div class="list-header">
-          <h3 style="margin: 0; font-size: 1rem;">torrent 一覧</h3>
-          <button id="btn-torrent-refresh" data-test="btn-torrent-refresh" class="btn-secondary">更新</button>
+          <h3>torrent 一覧</h3>
+          <button id="btn-torrent-refresh" data-test="btn-torrent-refresh" type="button" class="btn-secondary btn-xs">更新</button>
         </div>
         <div id="torrent-list" class="torrent-list" data-test="torrent-list">
           <div class="empty">${operable ? 'torrent 一覧を読み込み中...' : 'operator 以上の権限で表示できます'}</div>
         </div>
 
-        <div>
-          <p style="margin-bottom: 6px; font-weight: 500;">実行結果 / エラー:</p>
-          <div id="output" class="output-box" data-test="torrent-output">準備完了。magnet または .torrent URL を入力してください。</div>
+        <div class="list-header" data-test="torrent-additions-header">
+          <h3>追加キュー / エラー</h3>
+          <span class="subtitle">magnet 解決や URL 取得は非同期で処理されます</span>
+        </div>
+        <div id="torrent-additions" class="torrent-list" data-test="torrent-additions">
+          <div class="empty">追加待ちはありません</div>
+        </div>
+
+        <div class="output-section">
+          <span class="output-label">実行結果 / エラー</span>
+          <div id="output" class="output-box" data-test="torrent-output" role="status">準備完了。magnet リンク、.torrent URL、または .torrent ファイルを指定してください。</div>
         </div>
 
         <div id="remove-modal" class="modal-overlay" data-test="torrent-remove-modal">
-          <div class="modal-card">
-            <h3>torrent の削除</h3>
-            <p id="remove-modal-name" style="color: #cbd5e1;"></p>
-            <label style="display: flex; gap: 8px; align-items: flex-start; font-weight: 400;">
+          <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="remove-modal-title">
+            <h3 id="remove-modal-title">torrent の削除</h3>
+            <p id="remove-modal-name" class="modal-name"></p>
+            <label class="modal-check">
               <input type="checkbox" id="torrent-delete-files" data-test="torrent-delete-files" />
               <span>ダウンロード済みファイルも削除する</span>
             </label>
-            <p style="font-size: 0.78rem; color: #94a3b8;">
+            <p class="modal-note">
               ファイル削除は download_dir 配下にあることを検証してから実行されます。削除できない場合は拒否されます。
             </p>
             <div class="modal-actions">
-              <button id="btn-remove-cancel" data-test="btn-remove-cancel" class="btn-secondary">キャンセル</button>
-              <button id="btn-remove-confirm" data-test="btn-remove-confirm" class="btn-danger">削除する</button>
+              <button id="btn-remove-cancel" data-test="btn-remove-cancel" type="button" class="btn-secondary">キャンセル</button>
+              <button id="btn-remove-confirm" data-test="btn-remove-confirm" type="button" class="btn-danger">削除する</button>
             </div>
           </div>
         </div>
@@ -352,12 +573,43 @@ class MopPluginTorrent extends HTMLElement {
   bindEvents() {
     this.shadowRoot.getElementById('btn-torrent-add')?.addEventListener('click', () => this.addTorrent());
     this.shadowRoot.getElementById('btn-torrent-refresh')?.addEventListener('click', () => this.refreshTorrents());
+    this.shadowRoot.getElementById('btn-torrent-file-clear')?.addEventListener('click', () => this.clearSelectedFile());
     this.shadowRoot.getElementById('torrent-magnet')?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && this.canOperate()) this.addTorrent();
     });
     this.shadowRoot.getElementById('torrent-url')?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && this.canOperate()) this.addTorrent();
     });
+
+    const fileInput = this.shadowRoot.getElementById('torrent-file');
+    fileInput?.addEventListener('change', () => {
+      const file = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+      void this.handleFileSelection(file);
+    });
+
+    const dropzone = this.shadowRoot.getElementById('torrent-dropzone');
+    if (dropzone) {
+      dropzone.addEventListener('click', (e) => {
+        if (!this.canOperate()) return;
+        const target = e.target;
+        if (!target || target === fileInput) return;
+        if (target.getAttribute && target.getAttribute('type') === 'file') return;
+        fileInput?.click();
+      });
+      dropzone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        if (this.canOperate()) dropzone.classList.add('dragover');
+      });
+      dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+      dropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('dragover');
+        if (!this.canOperate()) return;
+        const file = e.dataTransfer && e.dataTransfer.files ? e.dataTransfer.files[0] : null;
+        if (file) void this.handleFileSelection(file);
+      });
+    }
+
     this.shadowRoot.getElementById('torrent-list')?.addEventListener('click', (e) => {
       const target = e.target;
       if (!target || !target.getAttribute) return;
@@ -366,19 +618,96 @@ class MopPluginTorrent extends HTMLElement {
       if (!action || !key) return;
       if (action === 'remove') {
         this.openRemoveModal(key);
+      } else if (action === 'diagnose') {
+        void this.showDiagnostics(key);
       } else if (action === 'pause') {
-        this.runTorrentAction('torrents.pause', key);
+        void this.runTorrentAction('torrents.pause', key);
       } else if (action === 'resume') {
-        this.runTorrentAction('torrents.resume', key);
+        void this.runTorrentAction('torrents.resume', key);
       }
     });
+    this.shadowRoot.getElementById('torrent-additions')?.addEventListener('click', (e) => {
+      const target = e.target;
+      if (!target || !target.getAttribute) return;
+      const dismissId = target.getAttribute('data-dismiss-add');
+      if (dismissId) void this.dismissAddition(dismissId);
+    });
     this.shadowRoot.getElementById('btn-remove-cancel')?.addEventListener('click', () => this.closeRemoveModal());
-    this.shadowRoot.getElementById('btn-remove-confirm')?.addEventListener('click', () => this.confirmRemove());
+    this.shadowRoot.getElementById('btn-remove-confirm')?.addEventListener('click', () => void this.confirmRemove());
+    this.shadowRoot.getElementById('remove-modal')?.addEventListener('click', (e) => {
+      if (e.target && e.target.id === 'remove-modal') this.closeRemoveModal();
+    });
   }
 
   setOutput(text) {
-    const el = this.shadowRoot.getElementById('output');
+    const el = this.shadowRoot?.getElementById('output');
     if (el) el.textContent = text;
+  }
+
+  updateFileInfo() {
+    const info = this.shadowRoot?.getElementById('torrent-file-info');
+    const nameEl = this.shadowRoot?.getElementById('torrent-file-info-name');
+    if (!info || !nameEl) return;
+    if (this._selectedFile) {
+      nameEl.textContent = `${this._selectedFile.name} (${this.formatBytes(this._selectedFile.size)})`;
+      info.classList.add('visible');
+    } else {
+      nameEl.textContent = '';
+      info.classList.remove('visible');
+    }
+  }
+
+  clearSelectedFile(message) {
+    this._fileReadToken += 1;
+    this._selectedFile = null;
+    const fileInput = this.shadowRoot?.getElementById('torrent-file');
+    if (fileInput) fileInput.value = '';
+    this.updateFileInfo();
+    if (message) this.setOutput(message);
+  }
+
+  async handleFileSelection(file) {
+    if (!this.canOperate()) return;
+    if (!file) {
+      this.clearSelectedFile();
+      return;
+    }
+    const token = ++this._fileReadToken;
+    if (file.size === 0) {
+      this.clearSelectedFile('エラー: 空の .torrent ファイルは使用できません');
+      return;
+    }
+    if (file.size > MAX_TORRENT_FILE_BYTES) {
+      this.clearSelectedFile('エラー: .torrent ファイルは 10 MiB 以下にしてください');
+      return;
+    }
+    this._selectedFile = null;
+    this.updateFileInfo();
+    this.setOutput(`${file.name} を読み込み中...`);
+    try {
+      const base64 = await this.readFileAsBase64(file);
+      if (token !== this._fileReadToken || !this.isConnected) return;
+      if (!base64) throw new Error('ファイル内容が空です');
+      this._selectedFile = { name: file.name, size: file.size, base64 };
+      this.updateFileInfo();
+      this.setOutput(`${file.name} を選択しました。torrent を追加を押してください。`);
+    } catch (e) {
+      if (token !== this._fileReadToken || !this.isConnected) return;
+      this.clearSelectedFile('エラー: .torrent ファイルの読み込みに失敗しました: ' + (e.message || String(e)));
+    }
+  }
+
+  readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const comma = result.indexOf(',');
+        resolve(comma >= 0 ? result.slice(comma + 1) : '');
+      };
+      reader.onerror = () => reject(reader.error || new Error('FileReader error'));
+      reader.readAsDataURL(file);
+    });
   }
 
   findTorrent(key) {
@@ -404,36 +733,51 @@ class MopPluginTorrent extends HTMLElement {
       this.setOutput('エラー: torrent の追加には operator 以上の権限が必要です');
       return;
     }
+    if (this._adding) return;
+
     const magnetInput = this.shadowRoot.getElementById('torrent-magnet');
     const urlInput = this.shadowRoot.getElementById('torrent-url');
     const magnet = (magnetInput?.value || '').trim();
     const torrentUrl = (urlInput?.value || '').trim();
+    const hasFile = !!(this._selectedFile && this._selectedFile.base64);
 
-    if (magnet && torrentUrl) {
-      this.setOutput('エラー: magnet リンクと .torrent URL はどちらか一方だけ入力してください');
+    const sourceCount = (magnet ? 1 : 0) + (torrentUrl ? 1 : 0) + (hasFile ? 1 : 0);
+    if (sourceCount === 0) {
+      this.setOutput('エラー: magnet リンクまたは .torrent URL を入力してください（.torrent ファイルも選択できます）');
       return;
     }
-    if (!magnet && !torrentUrl) {
-      this.setOutput('エラー: magnet リンクまたは .torrent URL を入力してください');
+    if (sourceCount > 1) {
+      this.setOutput('エラー: magnet リンク、.torrent URL、.torrent ファイルはどちらか一方だけ入力してください');
       return;
     }
 
     const button = this.shadowRoot.getElementById('btn-torrent-add');
+    this._adding = true;
     if (button) button.disabled = true;
     try {
       this.setOutput('torrent を追加中...');
-      const params = magnet ? { magnet } : { torrent_url: torrentUrl };
+      let params;
+      if (magnet) {
+        params = { magnet };
+      } else if (torrentUrl) {
+        params = { torrent_url: torrentUrl };
+      } else {
+        params = { torrent_file: this._selectedFile.base64 };
+      }
       const res = await this._context.callRpc('torrents.add', params);
-      this.setOutput('torrent を追加しました:\n' + JSON.stringify(res, null, 2));
+      const addId = res && res.add_id ? res.add_id : '';
+      this.setOutput('torrent 追加リクエストを受け付けました' + (addId ? ` (add_id: ${addId})` : '') + '。\n処理状況は「追加キュー / エラー」に表示されます。');
       if (magnetInput) magnetInput.value = '';
       if (urlInput) urlInput.value = '';
+      this.clearSelectedFile();
       if (this._context.showNotification) {
-        this._context.showNotification('success', 'torrent を追加しました');
+        this._context.showNotification('success', 'torrent の追加をキューに受け付けました');
       }
-      await this.refreshTorrents();
+      await this.refreshAll();
     } catch (e) {
       this.setOutput('torrent 追加エラー:\n' + (e.message || String(e)));
     } finally {
+      this._adding = false;
       if (button) button.disabled = !this.canOperate();
     }
   }
@@ -492,22 +836,96 @@ class MopPluginTorrent extends HTMLElement {
   }
 
   async refreshTorrents() {
-    if (this._refreshing || !this.shadowRoot || !this.canOperate()) return;
+    return this.refreshAll();
+  }
+
+  async refreshAll() {
+    if (this._refreshing || !this.shadowRoot || !this.canOperate() || !this._context || !this._context.callRpc) return;
     this._refreshing = true;
     try {
-      const res = await this._context.callRpc('torrents.list', null);
-      const list = res && Array.isArray(res.torrents) ? res.torrents : [];
-      this._torrents = list;
-      this.renderTorrents();
-    } catch (e) {
-      if (!this._torrents.length) {
-        const container = this.shadowRoot?.getElementById('torrent-list');
-        if (container) {
-          container.innerHTML = `<div class="empty" data-test="torrent-list-error">torrent 一覧の取得に失敗しました: ${this.escapeHtml(e.message || String(e))}</div>`;
+      try {
+        const res = await this._context.callRpc('torrents.list', null);
+        const list = res && Array.isArray(res.torrents) ? res.torrents : [];
+        this._torrents = list;
+        this.renderTorrents();
+      } catch (e) {
+        if (!this._torrents.length) {
+          const container = this.shadowRoot?.getElementById('torrent-list');
+          if (container) {
+            container.innerHTML = `<div class="empty" data-test="torrent-list-error">torrent 一覧の取得に失敗しました: ${this.escapeHtml(e.message || String(e))}</div>`;
+          }
+        }
+      }
+      try {
+        const res = await this._context.callRpc('torrents.additions', null);
+        this._additions = res && Array.isArray(res.items) ? res.items : [];
+        this.renderAdditions();
+      } catch (e) {
+        const container = this.shadowRoot?.getElementById('torrent-additions');
+        if (container && !this._additions.length) {
+          container.innerHTML = `<div class="empty" data-test="torrent-additions-error">追加キューの取得に失敗しました: ${this.escapeHtml(e.message || String(e))}</div>`;
         }
       }
     } finally {
       this._refreshing = false;
+    }
+  }
+
+  renderAdditions() {
+    const container = this.shadowRoot?.getElementById('torrent-additions');
+    if (!container) return;
+    if (!this._additions.length) {
+      container.innerHTML = '<div class="empty" data-test="torrent-additions-empty">追加待ちはありません</div>';
+      return;
+    }
+    container.innerHTML = this._additions
+      .map((a) => {
+        const status = String(a.status || 'pending').toLowerCase();
+        const statusClass = /^[a-z0-9_-]+$/.test(status) ? status : 'pending';
+        const labels = { pending: '待機中', adding: '処理中', added: '追加済み', failed: '失敗' };
+        const sourceLabels = { magnet: 'magnet', torrent_url: '.torrent URL', torrent_file: '.torrent ファイル' };
+        const dismissable = status === 'failed' || status === 'added';
+        const trackers = Array.isArray(a.trackers) && a.trackers.length
+          ? `<div class="addition-meta">トラッカー: ${a.trackers.map((t) => this.escapeHtml(t)).join(', ')}</div>`
+          : '';
+        return `
+          <div class="addition-row" data-test="torrent-addition-row" data-add-id="${this.escapeHtml(a.id)}">
+            <div class="addition-top">
+              <span class="addition-source">${this.escapeHtml(sourceLabels[a.source] || a.source || 'source')}${a.name ? ': ' + this.escapeHtml(a.name) : ''}</span>
+              <span class="badge badge-${this.escapeHtml(statusClass)}" data-test="torrent-addition-status">${labels[status] || this.escapeHtml(status.toUpperCase())}</span>
+              ${dismissable ? `<button type="button" class="btn-secondary btn-xs" data-dismiss-add="${this.escapeHtml(a.id)}" data-test="btn-dismiss-addition">閉じる</button>` : ''}
+            </div>
+            ${a.info_hash ? `<div class="addition-meta">info hash: ${this.escapeHtml(a.info_hash)}</div>` : ''}
+            ${a.error ? `<div class="addition-meta error" data-test="torrent-addition-error">${this.escapeHtml(a.error)}</div>` : ''}
+            ${trackers}
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  async dismissAddition(id) {
+    try {
+      await this._context.callRpc('torrents.dismiss', { id });
+      await this.refreshAll();
+    } catch (e) {
+      this.setOutput('追加キュー操作エラー:\n' + (e.message || String(e)));
+    }
+  }
+
+  async showDiagnostics(key) {
+    if (!this.canOperate()) return;
+    const torrent = this.findTorrent(key);
+    if (!torrent) return;
+    try {
+      this.setOutput('診断情報を取得中...');
+      const res = await this._context.callRpc('torrents.diagnostics', { id: this.torrentIdValue(torrent) });
+      this.setOutput(JSON.stringify(res, null, 2));
+      if (this._context.showNotification) {
+        this._context.showNotification('info', '診断情報を実行結果欄に表示しました');
+      }
+    } catch (e) {
+      this.setOutput('診断エラー:\n' + (e.message || String(e)));
     }
   }
 
@@ -522,8 +940,10 @@ class MopPluginTorrent extends HTMLElement {
     container.innerHTML = this._torrents
       .map((t) => {
         const key = this.torrentKey(t);
+        const escapedKey = this.escapeHtml(key);
         const name = t.name || t.info_hash || key;
-        const state = String(t.state || 'unknown');
+        const state = String(t.state || 'unknown').toLowerCase();
+        const stateClass = /^[a-z0-9_-]+$/.test(state) ? state : 'unknown';
         const pct = typeof t.progress === 'number' ? Math.max(0, Math.min(100, t.progress)) : 0;
         const downloaded = this.formatBytes(t.downloaded_bytes || 0);
         const total = this.formatBytes(t.total_bytes || 0);
@@ -532,27 +952,29 @@ class MopPluginTorrent extends HTMLElement {
         const peers = typeof t.peers === 'number' ? t.peers : 0;
         let actionButtons = '';
         if (operable) {
+          actionButtons += `<button type="button" class="btn-secondary btn-xs" data-action="diagnose" data-torrent-key="${escapedKey}" data-test="torrent-diagnostics-btn">診断</button>`;
           if (state === 'paused') {
-            actionButtons += `<button class="btn-secondary" data-action="resume" data-torrent-key="${this.escapeHtml(key)}" data-test="torrent-resume-btn">再開</button>`;
+            actionButtons += `<button type="button" class="btn-secondary btn-xs" data-action="resume" data-torrent-key="${escapedKey}" data-test="torrent-resume-btn">再開</button>`;
           } else if (state === 'running' || state === 'initializing') {
-            actionButtons += `<button class="btn-secondary" data-action="pause" data-torrent-key="${this.escapeHtml(key)}" data-test="torrent-pause-btn">一時停止</button>`;
+            actionButtons += `<button type="button" class="btn-secondary btn-xs" data-action="pause" data-torrent-key="${escapedKey}" data-test="torrent-pause-btn">一時停止</button>`;
           }
-          actionButtons += `<button class="btn-danger" data-action="remove" data-torrent-key="${this.escapeHtml(key)}" data-test="torrent-remove-btn">削除</button>`;
+          actionButtons += `<button type="button" class="btn-danger btn-xs" data-action="remove" data-torrent-key="${escapedKey}" data-test="torrent-remove-btn">削除</button>`;
         }
         return `
-          <div class="torrent-row" data-test="torrent-row" data-torrent-key="${this.escapeHtml(key)}">
+          <div class="torrent-row" data-test="torrent-row" data-torrent-key="${escapedKey}">
             <div class="torrent-top">
               <div class="torrent-title">${this.escapeHtml(name)}</div>
               <div class="torrent-actions">
-                <span class="badge badge-${this.escapeHtml(state)}" data-test="torrent-state">${this.escapeHtml(state.toUpperCase())}</span>
+                <span class="badge badge-${this.escapeHtml(stateClass)}" data-test="torrent-state">${this.escapeHtml(state.toUpperCase())}</span>
                 ${actionButtons}
               </div>
             </div>
             <div class="progress-bar"><div class="progress-fill" style="width: ${pct}%"></div></div>
-            <div class="torrent-meta" data-test="torrent-progress">${pct}% (${this.escapeHtml(downloaded)} / ${this.escapeHtml(total)})</div>
-            <div class="torrent-meta">↓ ${this.escapeHtml(downRate)} / ↑ ${this.escapeHtml(upRate)} / ピア: ${peers}</div>
-            ${t.error ? `<div class="torrent-meta" style="color: #f87171;" data-test="torrent-error">${this.escapeHtml(t.error)}</div>` : ''}
-            <div class="torrent-meta">ID: ${this.escapeHtml(key)} / ${this.escapeHtml(t.info_hash || '')}</div>
+            <div class="torrent-meta strong" data-test="torrent-progress">${pct}% (${this.escapeHtml(downloaded)} / ${this.escapeHtml(total)})</div>
+            <div class="torrent-meta">下り ${this.escapeHtml(downRate)} / 上り ${this.escapeHtml(upRate)} / ピア: ${this.escapeHtml(peers)}</div>
+            ${t.output_folder ? `<div class="torrent-meta">保存先: ${this.escapeHtml(t.output_folder)}</div>` : ''}
+            ${t.error ? `<div class="torrent-meta error" data-test="torrent-error">${this.escapeHtml(t.error)}</div>` : ''}
+            <div class="torrent-meta">ID: ${escapedKey} / ${this.escapeHtml(t.info_hash || '')}</div>
           </div>
         `;
       })

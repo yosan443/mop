@@ -7,7 +7,9 @@ use futures_util::StreamExt;
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
-use crate::config::{DownloadConfig, ALLOWED_DOWNLOAD_ROOT};
+use mop_plugin_sdk::path_policy::validate_existing_dir;
+
+use crate::config::DownloadConfig;
 
 const MAX_REDIRECTS: usize = 10;
 const MAX_FILENAME_BYTES: usize = 255;
@@ -17,6 +19,8 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
 pub enum DownloadError {
     #[error("download canceled")]
     Canceled,
+    #[error("invalid config: {0}")]
+    InvalidConfig(String),
     #[error("invalid URL: {0}")]
     InvalidUrl(String),
     #[error("invalid filename: {0}")]
@@ -47,21 +51,13 @@ pub async fn download_url<F>(
 where
     F: Fn(u64, Option<u64>),
 {
-    download_url_in_root(
-        cfg,
-        Path::new(ALLOWED_DOWNLOAD_ROOT),
-        raw_url,
-        explicit_filename,
-        cancel,
-        progress,
-    )
-    .await
+    download_url_with_root(cfg, None, raw_url, explicit_filename, cancel, progress).await
 }
 
-/// Download implementation with an injectable allowed root (used by tests).
-pub async fn download_url_in_root<F>(
+/// Download implementation with an optional allowed root restriction.
+pub async fn download_url_with_root<F>(
     cfg: &DownloadConfig,
-    allowed_root: &Path,
+    allowed_root: Option<&Path>,
     raw_url: &str,
     explicit_filename: Option<&str>,
     cancel: &AtomicBool,
@@ -136,15 +132,17 @@ where
         .and_then(|v| v.to_str().ok());
     let filename = resolve_filename(explicit_filename, content_disposition, &current)?;
 
-    tokio::fs::create_dir_all(&cfg.download_dir).await?;
-    let canonical_root = tokio::fs::canonicalize(allowed_root).await?;
-    let download_dir = tokio::fs::canonicalize(&cfg.download_dir).await?;
-    if !download_dir.starts_with(&canonical_root) {
-        return Err(DownloadError::EscapesRoot(format!(
-            "{} is outside {}",
-            download_dir.display(),
-            canonical_root.display()
-        )));
+    let download_dir =
+        validate_existing_dir(&cfg.download_dir).map_err(DownloadError::InvalidConfig)?;
+    if let Some(root) = allowed_root {
+        let canonical_root = validate_existing_dir(root).map_err(DownloadError::InvalidConfig)?;
+        if !download_dir.starts_with(&canonical_root) {
+            return Err(DownloadError::EscapesRoot(format!(
+                "{} is outside {}",
+                download_dir.display(),
+                canonical_root.display()
+            )));
+        }
     }
 
     let dest = download_dir.join(&filename);
@@ -611,6 +609,30 @@ fn hex_value(b: u8) -> Option<u8> {
     }
 }
 
+/// Test helper kept as a root-restricted variant.
+#[cfg(test)]
+pub async fn download_url_in_root<F>(
+    cfg: &DownloadConfig,
+    allowed_root: &Path,
+    raw_url: &str,
+    explicit_filename: Option<&str>,
+    cancel: &AtomicBool,
+    progress: F,
+) -> Result<(PathBuf, u64), DownloadError>
+where
+    F: Fn(u64, Option<u64>),
+{
+    download_url_with_root(
+        cfg,
+        Some(allowed_root),
+        raw_url,
+        explicit_filename,
+        cancel,
+        progress,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -741,6 +763,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("allowed");
         let dir = root.join("sub");
+        std::fs::create_dir_all(&dir).unwrap();
         let cfg = test_config(&dir);
         let cancel = AtomicBool::new(false);
 
@@ -850,6 +873,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("allowed");
         let dir = root.join("out");
+        std::fs::create_dir_all(&dir).unwrap();
         let cfg = test_config(&dir);
         let cancel = AtomicBool::new(false);
 
@@ -876,6 +900,7 @@ mod tests {
 
         // A configured directory outside the injected root is rejected.
         let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
         let mut bad_cfg = test_config(&outside);
         bad_cfg.allow_private_networks = true;
         let cancel2 = AtomicBool::new(false);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import { usePluginStore, PluginItem } from '../stores/plugins';
@@ -10,6 +10,7 @@ const pluginStore = usePluginStore();
 
 const pluginId = computed(() => route.params.id as string);
 const containerRef = ref<HTMLDivElement | null>(null);
+let mountedElement: HTMLElement | null = null;
 
 const plugin = ref<PluginItem | null>(null);
 const loading = ref(true);
@@ -54,18 +55,22 @@ async function loadAndMountPlugin() {
     } catch {}
   }
 
-  const entryUrl = `/api/v1/plugins/${encodeURIComponent(p.id)}/ui/${uiEntry}`;
+  const entryUrl = `/api/v1/plugins/${encodeURIComponent(p.id)}/ui/${uiEntry}?v=${encodeURIComponent(p.version)}`;
 
   try {
-    // Dynamic import of Custom Element script
-    await import(/* @vite-ignore */ entryUrl);
-
-    // Wait until custom element is defined or check immediately
+    if (!customElements.get(uiElement)) {
+      await import(/* @vite-ignore */ entryUrl);
+    }
     await customElements.whenDefined(uiElement);
 
     if (containerRef.value) {
-      containerRef.value.innerHTML = '';
+      if (mountedElement) {
+        mountedElement.remove();
+        mountedElement = null;
+      }
+      containerRef.value.replaceChildren();
       const customEl: any = document.createElement(uiElement);
+      mountedElement = customEl;
 
       const context = {
         pluginId: p.id,
@@ -102,8 +107,19 @@ function toggleTheme() {
   );
 }
 
+function reloadPluginUi() {
+  window.location.reload();
+}
+
 onMounted(() => {
   loadAndMountPlugin();
+});
+
+onUnmounted(() => {
+  if (mountedElement) {
+    mountedElement.remove();
+    mountedElement = null;
+  }
 });
 
 watch(
@@ -123,7 +139,6 @@ watch(
           ← プラグイン一覧
         </router-link>
         <div v-if="plugin" class="brand-title">
-          <span class="brand-icon">🧩</span>
           <h2>{{ plugin.name }}</h2>
           <span class="version-tag">v{{ plugin.version }}</span>
         </div>
@@ -131,18 +146,18 @@ watch(
 
       <div class="header-right">
         <router-link to="/jobs" class="btn btn-secondary btn-sm" id="nav-jobs">
-          📋 ジョブ
+          ジョブ
         </router-link>
         <button class="btn btn-secondary btn-sm" @click="toggleTheme" id="btn-toggle-theme">
-          🌓 テーマ切替 ({{ currentTheme }})
+          テーマ: {{ currentTheme }}
         </button>
         <button
           class="btn btn-secondary btn-sm"
           :disabled="loading"
-          @click="loadAndMountPlugin"
+          @click="reloadPluginUi"
           id="btn-reload-plugin-ui"
         >
-          🔄 リロード
+          再読み込み
         </button>
       </div>
     </header>

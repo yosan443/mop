@@ -1,3 +1,4 @@
+use mop_plugin_sdk::path_policy::verify_dir_writable;
 use mop_plugin_sdk::{DoctorCheck, DoctorResult};
 
 use crate::config::DownloadConfig;
@@ -9,7 +10,7 @@ pub fn doctor(cfg: &DownloadConfig) -> DoctorResult {
         Ok(()) => checks.push(DoctorCheck {
             name: "layout".to_string(),
             status: "ok".to_string(),
-            message: "download_dir is inside the managed root".to_string(),
+            message: "download_dir is an existing permitted directory".to_string(),
         }),
         Err(e) => checks.push(DoctorCheck {
             name: "layout".to_string(),
@@ -18,7 +19,7 @@ pub fn doctor(cfg: &DownloadConfig) -> DoctorResult {
         }),
     }
 
-    match std::fs::metadata(&cfg.download_dir) {
+    match std::fs::symlink_metadata(&cfg.download_dir) {
         Ok(meta) if meta.is_dir() => checks.push(DoctorCheck {
             name: "download_dir".to_string(),
             status: "ok".to_string(),
@@ -34,9 +35,9 @@ pub fn doctor(cfg: &DownloadConfig) -> DoctorResult {
         }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => checks.push(DoctorCheck {
             name: "download_dir".to_string(),
-            status: "warn".to_string(),
+            status: "error".to_string(),
             message: format!(
-                "{} does not exist yet; the installer or first download creates it",
+                "{} does not exist; create it explicitly and grant the plugin user write access (mop never creates it automatically)",
                 cfg.download_dir.display()
             ),
         }),
@@ -47,20 +48,57 @@ pub fn doctor(cfg: &DownloadConfig) -> DoctorResult {
         }),
     }
 
+    match verify_dir_writable(&cfg.download_dir) {
+        Ok(()) => checks.push(DoctorCheck {
+            name: "writable".to_string(),
+            status: "ok".to_string(),
+            message: format!(
+                "{} is writable by the plugin process",
+                cfg.download_dir.display()
+            ),
+        }),
+        Err(e) => checks.push(DoctorCheck {
+            name: "writable".to_string(),
+            status: "error".to_string(),
+            message: e,
+        }),
+    }
+
     DoctorResult { checks }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
-    fn test_doctor_reports_layout_and_directory_checks() {
-        let cfg = DownloadConfig::default();
+    fn test_doctor_reports_existing_directory_and_write_access() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = DownloadConfig::default();
+        cfg.download_dir = tmp.path().join("out");
+        fs::create_dir(&cfg.download_dir).unwrap();
         let res = doctor(&cfg);
-        assert_eq!(res.checks.len(), 2);
-        let layout = res.checks.iter().find(|c| c.name == "layout").unwrap();
-        assert_eq!(layout.status, "ok");
-        assert!(res.checks.iter().any(|c| c.name == "download_dir"));
+        for name in ["layout", "download_dir", "writable"] {
+            let check = res.checks.iter().find(|c| c.name == name).unwrap();
+            assert_eq!(check.status, "ok", "{name}: {}", check.message);
+        }
+    }
+
+    #[test]
+    fn test_doctor_errors_for_missing_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = DownloadConfig::default();
+        cfg.download_dir = tmp.path().join("missing");
+        let res = doctor(&cfg);
+        assert_eq!(
+            res.checks
+                .iter()
+                .find(|c| c.name == "layout")
+                .unwrap()
+                .status,
+            "error"
+        );
+        assert!(!cfg.download_dir.exists());
     }
 }

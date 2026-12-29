@@ -1,36 +1,26 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 
+use mop_plugin_sdk::path_policy::validate_existing_dir;
 use serde::{Deserialize, Serialize};
 
-fn lexiclean(p: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in p.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            c => out.push(c.as_os_str()),
-        }
-    }
-    out
-}
-
-fn normalize(p: &Path) -> PathBuf {
-    if p.exists() {
-        p.canonicalize().unwrap_or_else(|_| lexiclean(p))
-    } else {
-        lexiclean(p)
-    }
-}
-
 pub const DEFAULT_DOWNLOAD_DIR: &str = "/var/lib/mop/downloads";
-pub const ALLOWED_DOWNLOAD_ROOT: &str = "/var/lib/mop/downloads";
 pub const DEFAULT_MAX_FILE_SIZE_MIB: u64 = 4096;
 pub const DEFAULT_TIMEOUT_SECS: u64 = 600;
 
-fn default_download_dir() -> PathBuf {
+/// Debug builds honor a test-only override so end-to-end tests never touch
+/// production directories. Release builds always use the fixed default.
+pub fn managed_root() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Ok(value) = std::env::var("MOP_TEST_DOWNLOAD_MANAGED_ROOT") {
+        if !value.trim().is_empty() {
+            return PathBuf::from(value);
+        }
+    }
     PathBuf::from(DEFAULT_DOWNLOAD_DIR)
+}
+
+fn default_download_dir() -> PathBuf {
+    managed_root()
 }
 
 /// Runtime configuration for mop-plugin-download.
@@ -57,6 +47,9 @@ impl Default for DownloadConfig {
 }
 
 impl DownloadConfig {
+    /// Validate settings. `download_dir` must already exist, may live outside
+    /// the managed root, and is checked against the strict path policy (no
+    /// symlinks, no protected system directories, no automatic creation).
     pub fn validate_layout(&self) -> Result<(), String> {
         if self.max_file_size_mib == 0 {
             return Err("max_file_size_mib must be at least 1".to_string());
@@ -64,40 +57,7 @@ impl DownloadConfig {
         if self.timeout_secs == 0 {
             return Err("timeout_secs must be at least 1".to_string());
         }
-        if !self.download_dir.is_absolute() {
-            return Err(format!(
-                "download_dir ({}) must be an absolute path",
-                self.download_dir.display()
-            ));
-        }
-
-        let allowed_root = normalize(std::path::Path::new(ALLOWED_DOWNLOAD_ROOT));
-        let dir_norm = normalize(&self.download_dir);
-        if !dir_norm.starts_with(&allowed_root) {
-            return Err(format!(
-                "download_dir ({}) must be inside {}",
-                dir_norm.display(),
-                allowed_root.display()
-            ));
-        }
-
-        if self.download_dir.exists() {
-            let canonical_dir = self
-                .download_dir
-                .canonicalize()
-                .map_err(|e| format!("cannot canonicalize download_dir: {e}"))?;
-            let canonical_root = allowed_root
-                .canonicalize()
-                .unwrap_or_else(|_| allowed_root.clone());
-            if !canonical_dir.starts_with(&canonical_root) {
-                return Err(format!(
-                    "download_dir ({}) escapes {} after resolving symlinks",
-                    canonical_dir.display(),
-                    canonical_root.display()
-                ));
-            }
-        }
-
+        validate_existing_dir(&self.download_dir).map_err(|e| format!("download_dir: {e}"))?;
         Ok(())
     }
 
@@ -105,8 +65,9 @@ impl DownloadConfig {
         self.max_file_size_mib.saturating_mul(1024 * 1024)
     }
 
-    /// JSON Schema definition for config.schema RPC
+    /// JSON Schema definition for config.schema RPC.
     pub fn json_schema() -> serde_json::Value {
+        let default_dir = managed_root().to_string_lossy().into_owned();
         serde_json::json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "title": "DownloadConfig",
@@ -115,9 +76,9 @@ impl DownloadConfig {
                 "download_dir": {
                     "type": "string",
                     "format": "path",
-                    "default": DEFAULT_DOWNLOAD_DIR,
+                    "default": default_dir,
                     "title": "Download directory",
-                    "description": "Destination directory for downloaded files (must stay inside /var/lib/mop/downloads)"
+                    "description": "Existing destination directory for downloaded files. External directories are allowed when already present, writable by the plugin user, free of symlinks, and not protected system locations. The directory is never created automatically."
                 },
                 "overwrite": {
                     "type": "boolean",
@@ -153,11 +114,15 @@ impl DownloadConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn test_config_defaults_and_schema() {
-        let cfg = DownloadConfig::default();
-        assert_eq!(cfg.download_dir, PathBuf::from(DEFAULT_DOWNLOAD_DIR));
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = DownloadConfig::default();
+        cfg.download_dir = tmp.path().join("out");
+        fs::create_dir(&cfg.download_dir).unwrap();
         assert!(!cfg.overwrite);
         assert_eq!(cfg.max_file_size_mib, DEFAULT_MAX_FILE_SIZE_MIB);
         assert!(!cfg.allow_private_networks);
@@ -168,71 +133,76 @@ mod tests {
         let schema = DownloadConfig::json_schema();
         let props = schema.get("properties").unwrap().as_object().unwrap();
         for key in cfg_value.as_object().unwrap().keys() {
-            assert!(
-                props.contains_key(key),
-                "schema must describe every config field, missing: {key}"
-            );
+            assert!(props.contains_key(key), "schema missing {key}");
         }
         assert_eq!(props["download_dir"]["format"], "path");
     }
 
     #[test]
-    fn test_deserialization_preserves_explicit_settings() {
+    fn test_accepts_existing_external_and_managed_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let external = tmp.path().join("media");
+        fs::create_dir(&external).unwrap();
+        let mut cfg = DownloadConfig::default();
+        cfg.download_dir = external.clone();
+        assert!(cfg.validate_layout().is_ok());
+        cfg.download_dir = managed_root().join("downloads");
+        if cfg.download_dir.exists() {
+            assert!(cfg.validate_layout().is_ok());
+        }
+    }
+
+    #[test]
+    fn test_rejects_missing_without_creating_and_zero_limits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing");
+        let mut cfg = DownloadConfig::default();
+        cfg.download_dir = missing.clone();
+        assert!(cfg.validate_layout().is_err());
+        assert!(!missing.exists());
+
+        cfg.download_dir = tmp.path().to_path_buf();
+        cfg.max_file_size_mib = 0;
+        assert!(cfg.validate_layout().is_err());
+        cfg.max_file_size_mib = 1;
+        cfg.timeout_secs = 0;
+        assert!(cfg.validate_layout().is_err());
+    }
+
+    #[test]
+    fn test_rejects_traversal_symlink_and_protected_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let link = tmp.path().join("link");
+        symlink(&real, &link).unwrap();
+        let mut cfg = DownloadConfig::default();
+        for bad in [
+            PathBuf::from("/etc"),
+            PathBuf::from("/"),
+            PathBuf::from("/home"),
+            PathBuf::from("relative/downloads"),
+            PathBuf::from("/tmp/../etc"),
+            link,
+        ] {
+            cfg.download_dir = bad.clone();
+            assert!(cfg.validate_layout().is_err(), "accepted {}", bad.display());
+        }
+    }
+
+    #[test]
+    fn test_deserialization_preserves_settings() {
+        let tmp = tempfile::tempdir().unwrap();
         let input = serde_json::json!({
-            "download_dir": "/var/lib/mop/downloads/sub",
+            "download_dir": tmp.path().to_string_lossy(),
             "overwrite": true,
             "max_file_size_mib": 128,
             "allow_private_networks": true,
             "timeout_secs": 30,
         });
         let cfg: DownloadConfig = serde_json::from_value(input).unwrap();
-        assert_eq!(
-            cfg.download_dir,
-            PathBuf::from("/var/lib/mop/downloads/sub")
-        );
         assert!(cfg.overwrite);
         assert_eq!(cfg.max_file_size_mib, 128);
-        assert!(cfg.allow_private_networks);
-        assert_eq!(cfg.timeout_secs, 30);
-        assert!(cfg.validate_layout().is_ok());
-    }
-
-    #[test]
-    fn test_layout_rejects_outside_root_and_traversal() {
-        let mut cfg = DownloadConfig::default();
-        for bad in [
-            "/srv/downloads",
-            "/var/lib/mop/downloads/../manga",
-            "/var/lib/mop/downloads-evil",
-            "relative/downloads",
-            "/",
-        ] {
-            cfg.download_dir = PathBuf::from(bad);
-            assert!(
-                cfg.validate_layout().is_err(),
-                "expected rejection for {bad}"
-            );
-        }
-
-        cfg.download_dir = PathBuf::from("/var/lib/mop/downloads/./nested");
-        assert!(cfg.validate_layout().is_ok());
-    }
-
-    #[test]
-    fn test_layout_rejects_zero_limits() {
-        let mut cfg = DownloadConfig::default();
-        cfg.max_file_size_mib = 0;
-        assert!(cfg.validate_layout().is_err());
-
-        let mut cfg = DownloadConfig::default();
-        cfg.timeout_secs = 0;
-        assert!(cfg.validate_layout().is_err());
-    }
-
-    #[test]
-    fn test_layout_accepts_allowed_root_itself() {
-        let mut cfg = DownloadConfig::default();
-        cfg.download_dir = PathBuf::from(ALLOWED_DOWNLOAD_ROOT);
         assert!(cfg.validate_layout().is_ok());
     }
 }

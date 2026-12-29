@@ -519,10 +519,14 @@ mod tests {
         let bad_json = serde_json::to_value(bad.result.unwrap()).unwrap();
         assert_eq!(bad_json["valid"], false);
 
+        let temp = tempfile::tempdir().unwrap();
+        let existing = temp.path().join("existing");
+        std::fs::create_dir(&existing).unwrap();
+        let existing_str = existing.to_string_lossy().to_string();
         let good = handle_config_validate(RpcRequest::new(
             2,
             "config.validate",
-            Some(serde_json::json!({ "download_dir": "/var/lib/mop/downloads" })),
+            Some(serde_json::json!({ "download_dir": existing_str })),
         ));
         let good_json = serde_json::to_value(good.result.unwrap()).unwrap();
         assert_eq!(good_json["valid"], true);
@@ -532,7 +536,7 @@ mod tests {
                 3,
                 "config.apply",
                 Some(serde_json::json!({
-                    "download_dir": "/var/lib/mop/downloads/sub",
+                    "download_dir": existing_str,
                     "max_file_size_mib": 64,
                     "overwrite": true
                 })),
@@ -542,10 +546,7 @@ mod tests {
         .await;
         assert!(apply.error.is_none());
         let cfg = state.config.read().await.clone();
-        assert_eq!(
-            cfg.download_dir,
-            PathBuf::from("/var/lib/mop/downloads/sub")
-        );
+        assert_eq!(cfg.download_dir, existing);
         assert_eq!(cfg.max_file_size_mib, 64);
         assert!(cfg.overwrite);
     }

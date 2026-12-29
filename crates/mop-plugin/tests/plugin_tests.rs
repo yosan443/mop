@@ -906,6 +906,9 @@ async fn test_supervisor_ipc_and_socket_permissions() {
         let meta = std::fs::metadata(&host_sock).unwrap();
         assert_eq!(meta.permissions().mode() & 0o777, 0o660);
 
+        let run_meta = std::fs::metadata(&run_dir).unwrap();
+        assert_eq!(run_meta.permissions().mode() & 0o777, 0o750);
+
         let plugins_run_dir = run_dir.join("plugins");
         assert!(plugins_run_dir.exists(), "plugins_run_dir should exist");
         let dir_meta = std::fs::metadata(&plugins_run_dir).unwrap();

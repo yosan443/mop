@@ -310,7 +310,7 @@ journalctl -u mop.service -p err -n 50
 ### プラグインが認識されない場合
 1. プラグインディレクトリ `/var/lib/mop/plugins/<id>/<version>/` に `plugin.toml` とバイナリが存在するか確認します。
 2. バイナリの実行権限 (0755) を確認します。
-3. `/run/mop/plugins` のパーミッションが `2770 mop:mop-ipc` になっているか確認します。
+3. `/run/mop` が `0750 mop:mop-ipc`、`/run/mop/plugins` が `2770 mop:mop-ipc` になっているか確認します。デーモン起動時に自動修正されます。
 4. `/var/lib/mop` が `0711` 以上で traverse 可能か確認します。`0750 mop:mop` のままだとプラグイン専用ユーザーがプラグインディレクトリやデータディレクトリに到達できません。
 5. プラグイン配置ツリー (`/var/lib/mop/plugins` 配下) が `root:root` 所有で group/other 書き込み不可か確認します。パッケージ配置のプラグインが初回自動承認されるのは、この来歴検証を通過した場合のみです。
 6. トランスジェント unit の状態を確認します:

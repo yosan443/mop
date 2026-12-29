@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use librqbit::api::{ApiTorrentListOpts, TorrentIdOrHash};
 use librqbit::{
-    AddTorrent, AddTorrentOptions, Api, DhtSessionConfig, ListenerOptions, Magnet, Session,
-    SessionOptions, SessionPersistenceConfig, TorrentStatsState,
+    AddTorrent, AddTorrentOptions, Api, DhtSessionConfig, ListenerMode, ListenerOptions, Magnet,
+    Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -18,6 +18,8 @@ pub enum TorrentError {
     Config(String),
     #[error("invalid parameters: {0}")]
     InvalidParams(String),
+    #[error("invalid torrent file: {0}")]
+    InvalidTorrentFile(String),
     #[error("session error: {0}")]
     Session(String),
     #[error("path verification failed: {0}")]
@@ -55,6 +57,7 @@ pub struct AddedTorrent {
 pub enum AddSource {
     Magnet(String),
     TorrentBytes(Vec<u8>),
+    TorrentUrl(String),
 }
 
 pub fn validate_magnet(magnet: &str) -> Result<(), TorrentError> {
@@ -91,8 +94,54 @@ pub fn parse_torrent_id(value: Option<&Value>) -> Result<TorrentIdOrHash, Torren
     }
 }
 
-/// Create a librqbit session configured from `cfg`. Directories are created
-/// and canonicalized under `root` before librqbit starts any networking.
+pub const MAX_TORRENT_FILE_BYTES: usize = 10 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct TorrentFileSummary {
+    pub name: Option<String>,
+    pub trackers: Vec<String>,
+}
+
+/// Validate uploaded .torrent bytes and extract display metadata.
+pub fn validate_torrent_bytes(bytes: &[u8]) -> Result<TorrentFileSummary, TorrentError> {
+    if bytes.is_empty() {
+        return Err(TorrentError::InvalidTorrentFile(
+            "file is empty".to_string(),
+        ));
+    }
+    if bytes.len() > MAX_TORRENT_FILE_BYTES {
+        return Err(TorrentError::InvalidTorrentFile(format!(
+            "file exceeds {MAX_TORRENT_FILE_BYTES} bytes"
+        )));
+    }
+    let parsed = librqbit::torrent_from_bytes(bytes)
+        .map_err(|e| TorrentError::InvalidTorrentFile(format!("not a valid .torrent file: {e}")))?;
+    let name = parsed
+        .info
+        .data
+        .name
+        .as_ref()
+        .map(|n| String::from_utf8_lossy(n.as_ref()).into_owned())
+        .filter(|n| !n.trim().is_empty());
+    let mut trackers: Vec<String> = Vec::new();
+    if let Some(announce) = parsed.announce.as_ref() {
+        trackers.push(String::from_utf8_lossy(announce.as_ref()).into_owned());
+    }
+    for tier in &parsed.announce_list {
+        for tracker in tier {
+            trackers.push(String::from_utf8_lossy(tracker.as_ref()).into_owned());
+        }
+    }
+    trackers.retain(|t| !t.trim().is_empty());
+    trackers.sort();
+    trackers.dedup();
+    Ok(TorrentFileSummary { name, trackers })
+}
+
+/// Create a librqbit session configured from `cfg`. Directories must already
+/// exist; they are never created automatically. `state_dir` stays under the
+/// managed root, while `download_dir` may be an existing permitted external
+/// directory.
 pub async fn create_session(
     cfg: &TorrentConfig,
     root: &Path,
@@ -100,20 +149,15 @@ pub async fn create_session(
     cfg.validate_layout_in_root(root)
         .map_err(TorrentError::Config)?;
 
-    tokio::fs::create_dir_all(&cfg.download_dir).await?;
-    tokio::fs::create_dir_all(&cfg.state_dir).await?;
-
     let canonical_root = tokio::fs::canonicalize(root).await?;
     let download_dir = tokio::fs::canonicalize(&cfg.download_dir).await?;
     let state_dir = tokio::fs::canonicalize(&cfg.state_dir).await?;
-    for dir in [&download_dir, &state_dir] {
-        if !dir.starts_with(&canonical_root) {
-            return Err(TorrentError::Config(format!(
-                "{} escapes {}",
-                dir.display(),
-                canonical_root.display()
-            )));
-        }
+    if !state_dir.starts_with(&canonical_root) {
+        return Err(TorrentError::Config(format!(
+            "state_dir {} escapes {}",
+            state_dir.display(),
+            canonical_root.display()
+        )));
     }
     if download_dir.starts_with(&state_dir) || state_dir.starts_with(&download_dir) {
         return Err(TorrentError::Config(
@@ -140,6 +184,11 @@ pub async fn create_session(
 
     let mut listen = ListenerOptions::default();
     listen.listen_addr.set_port(cfg.listen_port);
+    listen.mode = if cfg.enable_utp {
+        ListenerMode::TcpAndUtp
+    } else {
+        ListenerMode::TcpOnly
+    };
     options.listen = Some(listen);
 
     Session::new_with_opts(download_dir, options)
@@ -229,6 +278,77 @@ pub fn list_torrents(session: &Arc<Session>) -> Vec<TorrentView> {
         .collect()
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PeerDiagnostics {
+    pub queued: u32,
+    pub connecting: u32,
+    pub live: u32,
+    pub live_tcp: u32,
+    pub live_utp: u32,
+    pub live_socks: u32,
+    pub live_seeders: u32,
+    pub seen: u32,
+    pub dead: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TorrentDiagnostics {
+    pub id: Option<usize>,
+    pub info_hash: String,
+    pub name: String,
+    pub state: String,
+    pub output_folder: String,
+    pub progress_bytes: u64,
+    pub total_bytes: u64,
+    pub uploaded_bytes: u64,
+    pub error: Option<String>,
+    pub peer_stats: Option<PeerDiagnostics>,
+}
+
+pub fn torrent_diagnostics(
+    session: &Arc<Session>,
+    id: TorrentIdOrHash,
+) -> Result<TorrentDiagnostics, TorrentError> {
+    let handle = session
+        .get(id)
+        .ok_or_else(|| TorrentError::InvalidParams(format!("torrent '{id}' not found")))?;
+    let stats = handle.stats();
+    let state = match &stats.state {
+        TorrentStatsState::Initializing { paused } if *paused => "paused".to_string(),
+        TorrentStatsState::Initializing { .. } => "initializing".to_string(),
+        TorrentStatsState::Live => "running".to_string(),
+        TorrentStatsState::Paused => "paused".to_string(),
+        TorrentStatsState::Error => "error".to_string(),
+    };
+    let peer_stats = stats.live.as_ref().map(|live| {
+        let p = &live.snapshot.peer_stats;
+        PeerDiagnostics {
+            queued: p.queued,
+            connecting: p.connecting,
+            live: p.live,
+            live_tcp: p.live_tcp,
+            live_utp: p.live_utp,
+            live_socks: p.live_socks,
+            live_seeders: p.live_seeders,
+            seen: p.seen,
+            dead: p.dead,
+        }
+    });
+    let info_hash = handle.shared().info_hash.as_string();
+    Ok(TorrentDiagnostics {
+        id: Some(handle.id()),
+        name: handle.name().unwrap_or_else(|| info_hash.clone()),
+        info_hash,
+        state,
+        output_folder: handle.output_folder().to_string_lossy().into_owned(),
+        progress_bytes: stats.progress_bytes,
+        total_bytes: stats.total_bytes,
+        uploaded_bytes: stats.uploaded_bytes,
+        error: stats.error,
+        peer_stats,
+    })
+}
+
 pub async fn add_torrent(
     session: &Arc<Session>,
     source: AddSource,
@@ -240,6 +360,11 @@ pub async fn add_torrent(
     let add = match source {
         AddSource::Magnet(magnet) => AddTorrent::from_url(magnet),
         AddSource::TorrentBytes(bytes) => AddTorrent::from_bytes(bytes),
+        AddSource::TorrentUrl(_) => {
+            return Err(TorrentError::InvalidParams(
+                "torrent URL must be fetched before adding".to_string(),
+            ))
+        }
     };
     let api = Api::new(session.clone(), None);
     let resp = api
@@ -443,11 +568,14 @@ mod tests {
     async fn test_session_creation_and_list_empty() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("torrents");
+        std::fs::create_dir_all(root.join("output")).unwrap();
+        std::fs::create_dir_all(root.join("state")).unwrap();
         let cfg = TorrentConfig {
             download_dir: root.join("output"),
             state_dir: root.join("state"),
             listen_port: 0,
             enable_dht: false,
+            enable_utp: true,
             allow_private_networks: true,
         };
         let session = create_session(&cfg, &root).await.unwrap();

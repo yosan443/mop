@@ -160,7 +160,7 @@ test.describe('M5/M7: Video Plugin Full Lifecycle, Schema-Form Settings & Coexis
     const videoCard = page.locator('#plugin-card-mop-video');
     await expect(videoCard).toBeVisible({ timeout: 15000 });
     await expect(videoCard).toContainText('Video Transcoding');
-    await expect(videoCard).toContainText('v1.1.0');
+    await expect(videoCard).toContainText('v1.1.2');
 
     await waitPluginRunning(page, 'mop.video');
     await expect(page.locator('#btn-enable-mop-video')).toHaveCount(0);

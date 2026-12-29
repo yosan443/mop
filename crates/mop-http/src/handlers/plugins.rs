@@ -251,6 +251,67 @@ async fn rollback_settings_apply(
     }
 }
 
+async fn doctor_failure_summary(socket_path: &std::path::Path) -> Result<Option<String>, String> {
+    if !socket_path.exists() {
+        return Ok(None);
+    }
+    let client = UnixRpcClient::new(socket_path);
+    let response = client
+        .call_raw(RpcRequest::new(1, "doctor", None))
+        .await
+        .map_err(|e| format!("Plugin doctor RPC failed: {e}"))?;
+    if let Some(err) = response.error {
+        if err.code == -32601 {
+            // Plugin does not implement doctor; keep backwards compatibility.
+            return Ok(None);
+        }
+        return Err(format!(
+            "Plugin doctor RPC failed [{}]: {}",
+            err.code, err.message
+        ));
+    }
+    let value = response.result.unwrap_or(Value::Null);
+    let failures: Vec<String> = value
+        .get("checks")
+        .and_then(|v| v.as_array())
+        .map(|checks| {
+            checks
+                .iter()
+                .filter(|c| c.get("status").and_then(|s| s.as_str()) == Some("error"))
+                .map(|c| {
+                    let name = c.get("name").and_then(|v| v.as_str()).unwrap_or("check");
+                    let message = c.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                    format!("{name}: {message}")
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if failures.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(failures.join("; ")))
+    }
+}
+
+/// Restore the previous applied settings and restart the plugin so its live
+/// process also runs the old configuration again.
+async fn rollback_and_restart(
+    state: &AppState,
+    settings_repo: &PluginSettingsRepo,
+    id: &str,
+    previous_applied: &HashMap<String, Value>,
+    attempted: &HashMap<String, Value>,
+    username: &str,
+) -> Option<String> {
+    rollback_settings_apply(settings_repo, id, previous_applied, attempted, username).await;
+    match state.plugin_supervisor.restart_plugin_process(id).await {
+        Ok(()) => None,
+        Err(e) => Some(format!(
+            "failed to restart plugin with previous settings after rollback: {e}"
+        )),
+    }
+}
+
 /// POST /api/v1/plugins/{id}/settings/apply (Admin)
 pub async fn apply_plugin_settings(
     State(state): State<AppState>,
@@ -273,8 +334,7 @@ pub async fn apply_plugin_settings(
 
     let socket_path = state.plugin_supervisor.plugin_socket_path(&id);
 
-    // 1. If the plugin backend is active (socket exists), run config.validate
-    //    first. Rejection leaves the draft untouched for correction.
+    // Phase 1: validate the draft in the running plugin before touching DB.
     if socket_path.exists() {
         let client = UnixRpcClient::new(&socket_path);
         let params = serde_json::to_value(&draft_settings).unwrap_or(serde_json::json!({}));
@@ -305,21 +365,19 @@ pub async fn apply_plugin_settings(
         }
     }
 
-    // 2. Promote draft settings to applied (transaction clears the draft).
+    // Phase 2: promote draft settings to applied.
     let new_applied = settings_repo
         .apply_draft_settings(&id)
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(ErrorResponse::from(e))))?;
 
-    // 3. Forward config.apply to the running plugin process if the socket
-    //    exists. Errors are no longer ignored: the DB promotion is rolled
-    //    back to the previous applied settings and the draft is reopened so a
-    //    rejection cannot silently leave DB and process out of sync.
+    // Phase 3: send config.apply to the running process before restart.
     if socket_path.exists() {
         let client = UnixRpcClient::new(&socket_path);
         let params = serde_json::to_value(&new_applied).unwrap_or(serde_json::json!({}));
         if let Err(e) = client.call("config.apply", Some(params)).await {
-            rollback_settings_apply(
+            let rollback_error = rollback_and_restart(
+                &state,
                 &settings_repo,
                 &id,
                 &previous_applied,
@@ -327,18 +385,26 @@ pub async fn apply_plugin_settings(
                 &admin.username,
             )
             .await;
+            let mut message = format!("Plugin config.apply rejected the draft settings: {e}");
+            if let Some(re) = rollback_error {
+                message.push_str("; ");
+                message.push_str(&re);
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorResponse::from(AppError::Plugin(message))),
+                ));
+            }
+            message.push_str(". Previous settings restored.");
             return Err((
                 StatusCode::BAD_REQUEST,
-                Json(ErrorResponse::from(AppError::Validation(format!(
-                    "Plugin config.apply rejected the draft settings: {e}"
-                )))),
+                Json(ErrorResponse::from(AppError::Validation(message))),
             ));
         }
     }
 
-    // 4. Gracefully restart the plugin process so the promoted settings take
-    //    effect. If the restart fails, restore the previous applied settings
-    //    and keep the attempted draft for a retry.
+    // Phase 4: restart with the promoted settings. On a failed restart, put
+    // the old config back in the DB and restart again so the live process is
+    // not left running the attempted settings.
     if let Err(e) = state.plugin_supervisor.restart_plugin_process(&id).await {
         rollback_settings_apply(
             &settings_repo,
@@ -348,9 +414,59 @@ pub async fn apply_plugin_settings(
             &admin.username,
         )
         .await;
+        let restore_error = state
+            .plugin_supervisor
+            .restart_plugin_process(&id)
+            .await
+            .err()
+            .map(|re| {
+                format!("failed to restart plugin with previous settings after rollback: {re}")
+            });
+        let mut message = format!("Failed to restart plugin with new settings: {e}");
+        if let Some(re) = restore_error {
+            message.push_str("; ");
+            message.push_str(&re);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse::from(AppError::Plugin(message))),
+            ));
+        }
+        message.push_str(". Previous settings restored.");
         return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse::from(e)),
+            Json(ErrorResponse::from(AppError::Plugin(message))),
+        ));
+    }
+
+    // Phase 5: verify the restarted plugin's doctor checks. Any error-level
+    // check (or RPC failure) rolls back both DB and live process.
+    let doctor_failure = match doctor_failure_summary(&socket_path).await {
+        Ok(failure) => failure,
+        Err(e) => Some(e),
+    };
+    if let Some(failure) = doctor_failure {
+        let rollback_error = rollback_and_restart(
+            &state,
+            &settings_repo,
+            &id,
+            &previous_applied,
+            &new_applied,
+            &admin.username,
+        )
+        .await;
+        let mut message = format!("Plugin doctor check failed after restart: {failure}");
+        if let Some(re) = rollback_error {
+            message.push_str("; ");
+            message.push_str(&re);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse::from(AppError::Plugin(message))),
+            ));
+        }
+        message.push_str(". Previous settings restored.");
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse::from(AppError::Validation(message))),
         ));
     }
 
@@ -656,6 +772,7 @@ pub async fn serve_plugin_ui(
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(contents))
         .map_err(|e| {
             (

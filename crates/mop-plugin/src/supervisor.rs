@@ -180,6 +180,13 @@ impl PluginSupervisor {
     pub async fn ensure_host_listener(&self) -> Result<(), AppError> {
         let mut handle_guard = self.host_listener_handle.lock().await;
         if handle_guard.is_none() {
+            let _ = std::fs::create_dir_all(&self.run_dir);
+            #[cfg(unix)]
+            crate::ipc::ensure_group_and_permissions(
+                &self.run_dir,
+                crate::ipc::MOP_IPC_GROUP,
+                0o750,
+            );
             let plugins_run_dir = self.run_dir.join("plugins");
             let _ = std::fs::create_dir_all(&plugins_run_dir);
             #[cfg(unix)]
@@ -1016,6 +1023,62 @@ impl PluginSupervisor {
         Ok(())
     }
 
+    async fn clear_stale_transient_unit(conn: &zbus::Connection, unit_name: &str) {
+        let loaded: Result<zbus::zvariant::OwnedObjectPath, _> = conn
+            .call_method(
+                Some("org.freedesktop.systemd1"),
+                "/org/freedesktop/systemd1",
+                Some("org.freedesktop.systemd1.Manager"),
+                "GetUnit",
+                &(unit_name,),
+            )
+            .await
+            .and_then(|r| r.body().deserialize());
+        if loaded.is_err() {
+            return;
+        }
+
+        let _: Result<zbus::zvariant::OwnedObjectPath, _> = conn
+            .call_method(
+                Some("org.freedesktop.systemd1"),
+                "/org/freedesktop/systemd1",
+                Some("org.freedesktop.systemd1.Manager"),
+                "StopUnit",
+                &(unit_name, "replace"),
+            )
+            .await
+            .and_then(|r| r.body().deserialize());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            let _: Result<(), _> = conn
+                .call_method(
+                    Some("org.freedesktop.systemd1"),
+                    "/org/freedesktop/systemd1",
+                    Some("org.freedesktop.systemd1.Manager"),
+                    "ResetFailedUnit",
+                    &(unit_name,),
+                )
+                .await
+                .map(|_| ());
+            let still_loaded: Result<zbus::zvariant::OwnedObjectPath, _> = conn
+                .call_method(
+                    Some("org.freedesktop.systemd1"),
+                    "/org/freedesktop/systemd1",
+                    Some("org.freedesktop.systemd1.Manager"),
+                    "GetUnit",
+                    &(unit_name,),
+                )
+                .await
+                .and_then(|r| r.body().deserialize());
+            if still_loaded.is_err() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        warn!("Timed out waiting for stale transient unit '{unit_name}' to unload");
+    }
+
     /// Start a transient systemd service unit via D-Bus (zbus)
     #[allow(clippy::too_many_arguments)]
     async fn start_transient_unit(
@@ -1031,6 +1094,11 @@ impl PluginSupervisor {
         let conn = zbus::Connection::system()
             .await
             .map_err(|e| AppError::Internal(format!("Failed to connect to system D-Bus: {e}")))?;
+
+        // A daemon restart can leave a previous transient unit loaded (for
+        // example in the failed state). Remove it so StartTransientUnit does
+        // not reject the new instance with UnitExists.
+        Self::clear_stale_transient_unit(&conn, &unit_name).await;
 
         let exec_str = exec_path.to_string_lossy().to_string();
         let working_dir_str = plugin_base_dir.to_string_lossy().to_string();
@@ -1174,9 +1242,7 @@ impl PluginSupervisor {
                 .await
             {
                 if let Ok(val) = reply.body().deserialize::<zbus::zvariant::OwnedValue>() {
-                    let state = val.to_string();
-                    let trimmed = state.trim_matches('"');
-                    if trimmed == "failed" {
+                    if String::try_from(val).is_ok_and(|state| state == "failed") {
                         let _: Result<zbus::zvariant::OwnedObjectPath, _> = conn
                             .call_method(
                                 Some("org.freedesktop.systemd1"),
@@ -1207,7 +1273,7 @@ impl PluginSupervisor {
                 .await
             {
                 if let Ok(val) = reply.body().deserialize::<zbus::zvariant::OwnedValue>() {
-                    if let Ok(pid) = val.to_string().trim_matches('"').parse::<u32>() {
+                    if let Ok(pid) = u32::try_from(val) {
                         if pid > 0 {
                             info!("Retrieved MainPID {pid} for transient unit '{unit_name}'");
                             main_pid = Some(pid);

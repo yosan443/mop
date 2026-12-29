@@ -518,13 +518,19 @@ capability は v1 ではこの 5 種のみ: `filesystem_read` / `filesystem_writ
 type MopPluginContext = {
   pluginId: string;
   apiBaseUrl: string;   // /api/v1/plugins/<id>/rpc
-  currentUser: { id: string; username: string; role: "admin" | "operator" | "viewer" };
+  currentUser: { id: string; username: string; role: "admin" | "operator" | "viewer" } | null;
   theme: "light" | "dark" | "system";
+  callRpc: (method: string, params?: unknown) => Promise<unknown>;
+  showNotification: (type: string, message: string) => void;
 };
 ```
 
 - `context` はプロパティとして渡す。テーマ変更は `mop:theme` カスタムイベントで通知する
 - Shadow DOM の使用を推奨する
+- UI 配信レスポンスは `Cache-Control: no-store` とし、ホストは manifest の version を
+  query に付けて dynamic import する。再読み込みボタンはページを再読み込みして
+  新しい Custom Element 定義を確実に反映する。ホストは要素を追加する前に旧要素を
+  切断・削除し、読み込み失敗時に古い要素を残さない
 
 ---
 
@@ -533,11 +539,19 @@ type MopPluginContext = {
 設定変更は必ず二段階。
 
 1. **Save**: ドラフトを `plugin_settings_draft` (またはホスト設定のドラフト領域) に保存するだけ。動作は変わらない
-2. **Apply**:
-   - 差分と影響範囲を表示
-   - 検証 (capability、パス重複、依存コマンド、書き込み権限)
-   - 成功: 影響プラグインを graceful restart し、ドラフトを適用済みに移動。監査に記録
-   - 失敗: 動作設定は一切変更せず、エラーを返す
+2. **Apply** (管理者のみ、Origin 検証とレート制限の対象):
+   - 差分と影響範囲を表示する
+   - Phase 1: 稼働中プラグインの `config.validate` でドラフトを検証する
+     (capability、パス存在・symlink・保護パス、重複、依存、権限)。DB はまだ変更しない
+   - Phase 2: ドラフトを適用済みへ昇格する
+   - Phase 3: 稼働中プラグインへ `config.apply` を送り、拒否・RPC 失敗時は
+     DB を旧適用済みへ戻し、試した内容をドラフトへ再オープンし、旧設定で再起動する
+   - Phase 4: 影響プラグインを graceful restart し、再起動失敗時も旧設定へ戻して再起動する
+   - Phase 5: 再起動後の `doctor` を実行し、error の check または RPC 失敗時は
+     旧設定へ戻して再起動する。`doctor` 未実装 (`-32601`) は後方互換のため成功扱い
+   - 成功時のみ `{ status: "applied" }` を返す。失敗時は HTTP 400 (ロールバック成功)
+     または 500 (ロールバック後の再起動にも失敗) を返し、エラーに復元結果を含める。
+     いかなる失敗でも新しい設定を成功として表示しない
 
 ---
 
@@ -600,7 +614,7 @@ mop.service start
 | `/setup` | 初回セットアップ (admin 作成) | 未認証 |
 | `/login` | ログイン | 未認証 |
 | `/register` | 登録 (モード依存) | 未認証 |
-| `/` | ダッシュボード (リソース概要・グループ表示) | viewer+ |
+| `/` | ダッシュボード (リソース概要・グループ表示、有効な UI プラグインへのショートカット) | viewer+ |
 | `/resources/:id` | リソース詳細 (状態・ログ・操作) | viewer+ |
 | `/jobs` | ジョブ一覧・詳細 | viewer+ |
 | `/plugins` | プラグイン一覧・有効化 | admin |
@@ -668,6 +682,9 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
 8. §17.3 のハードリミットを UI・設定・capability で無効化できない
 9. 認可判定は必ずサーバー側で行う
 10. 状態変更 API は Origin チェックとレート制限を必須とする
+11. プラグインが扱う既存外部ディレクトリは、自動作成せず、symlink を含まず、
+    保護されたシステムディレクトリ・管理外ルートでないことをサーバー側で検証する。
+    解決不能なら拒否し、権限を緩和する方向に倒さない
 
 ---
 
@@ -762,6 +779,10 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
   カウントはプロセス単位。skip、dry-run、失敗、未知ファイル移動を含めない。
 - カードは未対応・停止・取得失敗を区別する。状態取得は制限付き・短時間キャッシュとし、
   状態変更の認可・Origin 検証・レート制限を緩和しない。
+- Apply は §14 の検証・適用・再起動・doctor・ロールバック手順に従う。設定フォームは
+  適用失敗時のエラーと旧設定復元結果を表示し、モーダルを閉じて成功扱いしない。
+- `doctor` は設定済みディレクトリの存在と実際の書き込み可否 (一時プローブ作成→削除)、
+  必須依存、セッション状態を報告する。ディレクトリを自動作成しない。
 
 ### 22.3 新規インストールのパス
 
@@ -771,6 +792,11 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
 - torrent: `/var/lib/mop/torrents/{output,state}`。
 - 専用ユーザーが必要なディレクトリにのみアクセスできるようインストーラーで準備する。
   既存設定、入力、出力を移動／削除せず、既存データを再帰的 chown しない。
+- download の `download_dir` は既存の外部ディレクトリも指定できるが、インストーラーや
+  プラグインは外部ディレクトリを作成しない。torrent の `state_dir` は managed root
+  配下に限定し、`download_dir` のみ既存外部ディレクトリを許可する。外部ディレクトリは
+  管理者が作成・権限付与し、ホストは適用済み設定の `*_dir` を sandbox の
+  `ReadWritePaths` にのみ追加する。
 
 ### 22.4 CBZ 公開
 
@@ -818,8 +844,11 @@ v1.0.0 後の追加機能。§13・§19 のプラグイン分離、capability �
 - capabilities: `network = true`、`filesystem_write = ["/var/lib/mop/downloads"]`、
   `jobs = ["download.url"]`。
 - 設定キー:
-  - `download_dir` (既定 `/var/lib/mop/downloads`)。canonical 化後に
-    `/var/lib/mop/downloads` 配下であることを検証し、symlink 脱出を拒否する。
+  - `download_dir` (既定 `/var/lib/mop/downloads`)。既存ディレクトリのみ許可し、
+    自動作成しない。managed root 外の既存ディレクトリも、絶対パス、`.`/`..` なし、
+    全構成要素に symlink なし、canonical path 一致、保護システムパス・管理外ルート
+    でないこと、専用ユーザーが書き込めることを検証して許可する。symlink 脱出と
+    保護パスは拒否する。
   - `overwrite` (既定 false)
   - `max_file_size_mib` (既定 4096、1 以上)
   - `allow_private_networks` (既定 false)
@@ -835,8 +864,10 @@ v1.0.0 後の追加機能。§13・§19 のプラグイン分離、capability �
   false なら上書きせず失敗する。zip 等の自動展開は行わない。
 - 同一ディレクトリの `.part-<ulid>` にストリーミング書き込みし、成功時のみ atomic
   rename する。失敗・キャンセル時は部分ファイルを完全削除する。
-- UI は URL・任意ファイル名の入力、進行状況/結果の表示、キャンセルを提供する。
-  viewer は閲覧のみ、operator+ のみ投入できる。
+- `doctor` は設定レイアウト、ディレクトリ存在、書き込みプローブを報告する。
+  存在しない・書き込めないディレクトリはエラーで、自動的に作成しない。
+- UI は URL・任意ファイル名の入力、進行状況/結果の表示、ジョブ一覧の定期更新、
+  キャンセルを提供する。viewer は閲覧のみ、operator+ のみ投入できる。
 
 ### 23.2 mop.torrent (librqbit)
 
@@ -845,25 +876,46 @@ v1.0.0 後の追加機能。§13・§19 のプラグイン分離、capability �
 - `librqbit` をライブラリとして組み込み、外部の `rqbit` バイナリや CLI を起動しない。
 - capabilities: `network = true`、`filesystem_write = ["/var/lib/mop/torrents"]`。
 - 設定キー:
-  - `download_dir` (既定 `/var/lib/mop/torrents/output`)。canonical 化後に
-    `/var/lib/mop/torrents` 配下であることを検証する。
-  - `state_dir` (既定 `/var/lib/mop/torrents/state`)。同上。librqbit の永続化に使う。
+  - `download_dir` (既定 `/var/lib/mop/torrents/output`)。既存ディレクトリのみ許可し、
+    自動作成しない。managed root 外の既存ディレクトリは §23.1 と同じ厳格なパス検証
+    (絶対パス、symlink なし、canonical 一致、非保護、専用ユーザー書込可) を通過した
+    場合のみ許可する。
+  - `state_dir` (既定 `/var/lib/mop/torrents/state`)。既存かつ canonical 化後に
+    `/var/lib/mop/torrents` 配下であることを検証する。自動作成・外部指定は不可。
+    さらに `download_dir` と `state_dir` の包含・重複を拒否する。
   - `listen_port` (既定 4240、0 は OS 割り当て)
   - `enable_dht` (既定 true)
+  - `enable_utp` (既定 true。true は TCP+uTP、false は TCP のみ)
   - `allow_private_networks` (既定 false。`torrent_url` 取得時の宛先制限)
 - カスタム RPC (host proxy の既定により operator+):
   - `torrents.list` — id/hash, name, state, progress, downloaded_bytes, total_bytes,
     download_bps, upload_bps, peers, error
-  - `torrents.add` — params は `{ magnet }` または `{ torrent_url }` のどちらか一方。
-    `torrent_url` は http/https のみ、認証情報拒否、サイズ上限 10 MiB、タイムアウト、
-    リダイレクト再検証、private 宛先制限 (link-local は常に拒否) を適用する。
+  - `torrents.add` — params は `{ magnet }`、`{ torrent_url }`、`{ torrent_file }` の
+    いずれか一つ。`torrent_url` は http/https のみ、認証情報拒否、サイズ上限 10 MiB、
+    タイムアウト、リダイレクト再検証、private 宛先制限 (link-local は常に拒否) を
+    適用する。`torrent_file` は base64 (標準・パディングなし・data URL prefix 可) で
+    10 MiB 以下、構文検証と .torrent パースを同期で行って不正なら RPC エラーで拒否する。
+    受理した追加は ULID の `add_id` を返して非同期処理し、完了・失敗は下記キューの
+    記録に残す (RPC 自体は再試行可能なバックグラウンド処理を待たない)。
+  - `torrents.additions` — 最新順の追加キュー記録 (id, source, status
+    `pending|adding|added|failed`, name, info_hash, trackers, error, 日時) を返す。
+    実行中は最大 10 件、記録は最大 50 件に制限する。
+  - `torrents.dismiss` — `{ id }`。終端状態 (`added|failed`) の記録のみ削除する。
+  - `torrents.diagnostics` — 任意 `{ id }`。セッション状態、listen_port、DHT/uTP、
+    private 設定、download_dir/state_dir と、指定時は torrent の統計・ピア内訳
+    (live_tcp/live_utp 等) と記録済みトラッカーを返す。トラッカー URL は認証情報と
+    クエリ値を除去して返す。
   - `torrents.pause` / `torrents.resume` / `torrents.remove` — `{ id }`。
     `remove` は `delete_files` (既定 false)。true の場合は対象ファイルの全パスが
     canonical 化後に `download_dir` 配下であることを検証し、外なら拒否する。
 - 再起動時は `state_dir` からセッションを復元する。`shutdown` で graceful に停止する。
   Session 初期化に失敗してもプラグインプロセスは落ちず、`doctor` と RPC エラーで報告する。
-- UI は magnet / .torrent URL の追加、一覧の定期更新、進捗・速度・ピア数表示、
-  pause / resume / remove (削除は確認必須、ファイル削除は明示チェック) を提供する。
+  `doctor` はディレクトリのレイアウト・書き込みプローブ・セッション・トランスポート
+  (listen_port、DHT、uTP、private 設定) を報告する。ディレクトリは自動作成しない。
+- UI は magnet / .torrent URL / .torrent ファイルアップロード (10 MiB 上限、base64 送信)
+  の追加、追加キューと失敗理由の表示・終了済み記録の削除、診断表示、一覧の定期更新、
+  進捗・速度・ピア数表示、pause / resume / remove (削除は確認必須、ファイル削除は
+  明示チェック) を提供する。トップ画面は有効な UI プラグインへのショートカットを表示する。
 
 ### 23.3 パッケージング
 

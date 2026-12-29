@@ -13,11 +13,3 @@ pub fn lexiclean(p: &Path) -> PathBuf {
     }
     out
 }
-
-pub fn normalize(p: &Path) -> PathBuf {
-    if p.exists() {
-        p.canonicalize().unwrap_or_else(|_| lexiclean(p))
-    } else {
-        lexiclean(p)
-    }
-}

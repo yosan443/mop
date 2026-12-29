@@ -3,12 +3,15 @@
  * Isolated from host internals (no import of Vue, Pinia, or Vue Router).
  * Context: { pluginId, apiBaseUrl, currentUser, theme, callRpc, showNotification }
  */
+const DOWNLOAD_POLL_INTERVAL_MS = 5000;
+
 class MopPluginDownload extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
     this._context = null;
     this._themeHandler = this.onThemeChange.bind(this);
+    this._visibilityHandler = this.onVisibilityChange.bind(this);
     this._pollTimer = null;
     this._jobs = [];
     this._jobDetails = new Map();
@@ -22,17 +25,30 @@ class MopPluginDownload extends HTMLElement {
   set context(val) {
     this._context = val;
     this.render();
+    if (this.isConnected) {
+      this.startPolling();
+    }
   }
 
   connectedCallback() {
     window.addEventListener('mop:theme', this._themeHandler);
+    document.addEventListener('visibilitychange', this._visibilityHandler);
     this.render();
     this.startPolling();
   }
 
   disconnectedCallback() {
     window.removeEventListener('mop:theme', this._themeHandler);
+    document.removeEventListener('visibilitychange', this._visibilityHandler);
     this.stopPolling();
+  }
+
+  onVisibilityChange() {
+    if (document.hidden) {
+      this.stopPolling();
+    } else if (this.isConnected) {
+      this.startPolling();
+    }
   }
 
   onThemeChange(e) {
@@ -56,8 +72,13 @@ class MopPluginDownload extends HTMLElement {
 
   startPolling() {
     this.stopPolling();
+    if (document.hidden) return;
     this.refreshJobs();
-    this._pollTimer = setInterval(() => this.refreshJobs(), 2000);
+    this._pollTimer = setInterval(() => {
+      if (!document.hidden) {
+        this.refreshJobs();
+      }
+    }, DOWNLOAD_POLL_INTERVAL_MS);
   }
 
   stopPolling() {
@@ -78,222 +99,250 @@ class MopPluginDownload extends HTMLElement {
         :host {
           display: block;
           font-family: inherit;
-          color: var(--text-color, #f1f5f9);
+          color: var(--dl-text, #e3e7e2);
         }
+        * { box-sizing: border-box; }
         .download-plugin-container {
-          background: rgba(30, 41, 59, 0.7);
-          border: 1px solid rgba(255, 255, 255, 0.1);
-          border-radius: 12px;
-          padding: 24px;
-          backdrop-filter: blur(12px);
+          --dl-bg: var(--bg-surface, #171a18);
+          --dl-panel: var(--bg-surface-raised, #1e221f);
+          --dl-inset: var(--bg-app, #111412);
+          --dl-hover: var(--bg-surface-hover, #272c28);
+          --dl-border: var(--border-subtle, #2b302c);
+          --dl-border-strong: var(--border-medium, #414841);
+          --dl-text: var(--text-main, #e3e7e2);
+          --dl-muted: var(--text-muted, #9aa39b);
+          --dl-accent: var(--primary, #62b28a);
+          --dl-accent-bg: var(--primary-surface, rgba(98, 178, 138, 0.14));
+          --dl-accent-text: var(--primary-button-text, #0b1710);
+          --dl-danger: var(--danger, #e2756b);
+          --dl-danger-bg: var(--danger-surface, rgba(226, 117, 107, 0.14));
+          --dl-success: var(--success, #6cbd8b);
+          --dl-success-bg: var(--success-surface, rgba(108, 189, 139, 0.14));
+          --dl-warning: var(--warning, #d6a85f);
+          --dl-warning-bg: var(--warning-surface, rgba(214, 168, 95, 0.14));
+          background: var(--dl-bg);
+          color: var(--dl-text);
+          border: 1px solid var(--dl-border);
+          border-radius: var(--radius-md, 6px);
+          padding: 1rem;
           display: flex;
           flex-direction: column;
-          gap: 20px;
+          gap: 1rem;
         }
         .download-plugin-container[data-theme="light"] {
-          background: rgba(255, 255, 255, 0.9);
-          color: #0f172a;
-          border-color: rgba(0, 0, 0, 0.1);
+          --dl-bg: var(--bg-surface, #fafbf9);
+          --dl-panel: var(--bg-surface-raised, #f2f4f1);
+          --dl-inset: var(--bg-app, #eceeea);
+          --dl-hover: var(--bg-surface-hover, #e5e8e3);
+          --dl-border: var(--border-subtle, #d4d9d3);
+          --dl-border-strong: var(--border-medium, #aab2a9);
+          --dl-text: var(--text-main, #1d2420);
+          --dl-muted: var(--text-muted, #555f58);
+          --dl-accent: var(--primary, #24734d);
+          --dl-accent-bg: var(--primary-surface, rgba(36, 115, 77, 0.1));
+          --dl-accent-text: var(--primary-button-text, #ffffff);
+          --dl-danger: var(--danger, #a53b32);
+          --dl-danger-bg: var(--danger-surface, rgba(165, 59, 50, 0.1));
+          --dl-success: var(--success, #246d3e);
+          --dl-success-bg: var(--success-surface, rgba(36, 109, 62, 0.1));
+          --dl-warning: var(--warning, #8a5a12);
+          --dl-warning-bg: var(--warning-surface, rgba(138, 90, 18, 0.1));
         }
         .header {
           display: flex;
-          align-items: center;
+          align-items: flex-start;
           justify-content: space-between;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-          padding-bottom: 16px;
-        }
-        .download-plugin-container[data-theme="light"] .header {
-          border-bottom-color: rgba(0, 0, 0, 0.08);
+          gap: 0.75rem;
+          flex-wrap: wrap;
+          padding-bottom: 0.75rem;
+          border-bottom: 1px solid var(--dl-border);
         }
         .title-group {
           display: flex;
           align-items: center;
-          gap: 12px;
+          gap: 0.65rem;
+          min-width: 0;
         }
-        .icon { font-size: 30px; }
-        h2 {
-          margin: 0;
-          font-size: 1.25rem;
-          font-weight: 600;
+        .icon {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 30px;
+          height: 30px;
+          flex-shrink: 0;
+          border-radius: var(--radius-sm, 4px);
+          border: 1px solid var(--dl-border-strong);
+          background: var(--dl-accent-bg);
+          color: var(--dl-accent);
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-weight: 700;
+          font-size: 0.85rem;
         }
-        p {
-          margin: 0;
-          color: #94a3b8;
-          font-size: 0.88rem;
-        }
-        .download-plugin-container[data-theme="light"] p {
-          color: #64748b;
+        h2 { margin: 0; font-size: 1.02rem; font-weight: 650; line-height: 1.3; }
+        h3 { margin: 0; font-size: 0.88rem; font-weight: 650; }
+        p { margin: 0; color: var(--dl-muted); font-size: 0.78rem; line-height: 1.45; }
+        .title-group p { margin-top: 0.15rem; font-size: 0.76rem; }
+        .notice {
+          padding: 0.55rem 0.7rem;
+          border-radius: var(--radius-sm, 4px);
+          font-size: 0.78rem;
+          background: var(--dl-warning-bg);
+          border: 1px solid color-mix(in srgb, var(--dl-warning) 40%, transparent);
+          color: var(--dl-warning);
         }
         .form-card {
           display: flex;
           flex-direction: column;
-          gap: 14px;
-          padding: 16px;
-          border-radius: 10px;
-          background: rgba(255, 255, 255, 0.03);
-          border: 1px solid rgba(255, 255, 255, 0.08);
+          gap: 0.75rem;
+          padding: 0.85rem;
+          border-radius: var(--radius-md, 6px);
+          background: var(--dl-panel);
+          border: 1px solid var(--dl-border);
         }
-        .download-plugin-container[data-theme="light"] .form-card {
-          background: #f8fafc;
-          border-color: #e2e8f0;
-        }
-        .form-group {
-          display: flex;
-          flex-direction: column;
-          gap: 6px;
-        }
-        label {
-          font-size: 0.85rem;
-          font-weight: 500;
-        }
+        .form-group { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
+        label { font-size: 0.76rem; font-weight: 600; color: var(--dl-muted); }
         input[type="text"], input[type="url"] {
-          background: rgba(15, 23, 42, 0.6);
-          border: 1px solid rgba(255, 255, 255, 0.12);
-          border-radius: 6px;
-          padding: 8px 12px;
-          color: inherit;
-          font-size: 0.9rem;
+          width: 100%;
+          min-height: 34px;
+          background: var(--dl-inset);
+          border: 1px solid var(--dl-border-strong);
+          border-radius: var(--radius-sm, 4px);
+          padding: 0.45rem 0.6rem;
+          color: var(--dl-text);
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-size: 0.78rem;
+          outline: none;
         }
-        .download-plugin-container[data-theme="light"] input {
-          background: #ffffff;
-          border-color: #cbd5e1;
-          color: #0f172a;
+        input[type="text"]:focus, input[type="url"]:focus {
+          border-color: var(--dl-accent);
+          box-shadow: 0 0 0 2px var(--dl-accent-bg);
         }
-        .actions-row {
-          display: flex;
-          gap: 12px;
-          align-items: center;
+        input:disabled { opacity: 0.55; cursor: not-allowed; }
+        .actions-row { display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap; }
+        button {
+          font-family: inherit;
+          font-size: 0.78rem;
+          font-weight: 600;
+          border-radius: var(--radius-sm, 4px);
+          padding: 0.45rem 0.75rem;
+          cursor: pointer;
+          border: 1px solid var(--dl-border-strong);
+          background: var(--dl-panel);
+          color: var(--dl-text);
+          transition: background-color 0.15s ease, border-color 0.15s ease;
         }
         button.btn-primary {
-          background: linear-gradient(135deg, #8b5cf6, #7c3aed);
-          color: white;
-          border: none;
-          border-radius: 8px;
-          padding: 10px 18px;
-          font-size: 0.9rem;
-          font-weight: 500;
-          cursor: pointer;
+          background: var(--dl-accent);
+          color: var(--dl-accent-text);
+          border-color: var(--dl-accent);
         }
-        button.btn-primary:disabled {
-          opacity: 0.5;
-          cursor: not-allowed;
-        }
-        button.btn-secondary {
-          background: rgba(255, 255, 255, 0.1);
-          color: inherit;
-          border: 1px solid rgba(255, 255, 255, 0.1);
-          border-radius: 8px;
-          padding: 6px 12px;
-          font-size: 0.82rem;
-          cursor: pointer;
-        }
-        .download-plugin-container[data-theme="light"] button.btn-secondary {
-          background: #e2e8f0;
-          border-color: #cbd5e1;
-          color: #1e293b;
-        }
-        .notice {
-          padding: 10px 12px;
-          border-radius: 8px;
-          font-size: 0.85rem;
-          background: rgba(245, 158, 11, 0.15);
-          border: 1px solid rgba(245, 158, 11, 0.35);
-          color: #fbbf24;
+        button.btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+        button.btn-secondary { background: var(--dl-panel); }
+        button.btn-secondary:hover:not(:disabled) { background: var(--dl-hover); }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        button:focus-visible, input:focus-visible {
+          outline: 2px solid var(--dl-accent);
+          outline-offset: 2px;
         }
         .jobs-header {
           display: flex;
           align-items: center;
           justify-content: space-between;
+          gap: 0.5rem;
         }
-        .jobs-list {
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-        }
+        .jobs-list { display: flex; flex-direction: column; gap: 0.55rem; }
         .job-row {
           display: flex;
           flex-direction: column;
-          gap: 6px;
-          padding: 12px;
-          border-radius: 8px;
-          background: rgba(15, 23, 42, 0.5);
-          border: 1px solid rgba(255, 255, 255, 0.07);
-        }
-        .download-plugin-container[data-theme="light"] .job-row {
-          background: #ffffff;
-          border-color: #e2e8f0;
+          gap: 0.45rem;
+          padding: 0.75rem;
+          border-radius: var(--radius-md, 6px);
+          background: var(--dl-panel);
+          border: 1px solid var(--dl-border);
+          min-width: 0;
         }
         .job-top {
           display: flex;
-          align-items: center;
+          align-items: flex-start;
           justify-content: space-between;
-          gap: 12px;
+          gap: 0.65rem;
+          flex-wrap: wrap;
         }
         .job-title {
-          font-size: 0.88rem;
-          font-weight: 500;
-          word-break: break-all;
+          font-size: 0.84rem;
+          font-weight: 600;
+          overflow-wrap: anywhere;
+          min-width: 0;
+          flex: 1;
         }
         .job-meta {
-          font-size: 0.78rem;
-          color: #94a3b8;
-          word-break: break-all;
+          font-size: 0.72rem;
+          color: var(--dl-muted);
+          overflow-wrap: anywhere;
+          font-variant-numeric: tabular-nums;
         }
-        .download-plugin-container[data-theme="light"] .job-meta {
-          color: #64748b;
-        }
+        .job-meta.job-error { color: var(--dl-danger); }
         .badge {
           display: inline-block;
-          padding: 2px 8px;
-          border-radius: 4px;
-          font-size: 0.72rem;
-          font-weight: 600;
+          padding: 0.1rem 0.4rem;
+          border-radius: var(--radius-sm, 4px);
+          font-size: 0.66rem;
+          font-weight: 700;
+          letter-spacing: 0.03em;
+          border: 1px solid transparent;
+          font-family: var(--font-mono, ui-monospace, monospace);
         }
-        .badge-running { background: rgba(59, 130, 246, 0.2); color: #60a5fa; }
-        .badge-queued { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
-        .badge-succeeded { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
-        .badge-failed { background: rgba(239, 68, 68, 0.2); color: #f87171; }
-        .badge-canceled { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+        .badge-running { background: var(--dl-accent-bg); color: var(--dl-accent); border-color: color-mix(in srgb, var(--dl-accent) 35%, transparent); }
+        .badge-queued { background: var(--dl-warning-bg); color: var(--dl-warning); border-color: color-mix(in srgb, var(--dl-warning) 35%, transparent); }
+        .badge-succeeded { background: var(--dl-success-bg); color: var(--dl-success); border-color: color-mix(in srgb, var(--dl-success) 35%, transparent); }
+        .badge-failed { background: var(--dl-danger-bg); color: var(--dl-danger); border-color: color-mix(in srgb, var(--dl-danger) 35%, transparent); }
+        .badge-canceled { background: var(--dl-inset); color: var(--dl-muted); border-color: var(--dl-border); }
         .progress-bar {
           height: 6px;
           border-radius: 3px;
-          background: rgba(255, 255, 255, 0.08);
+          background: var(--dl-inset);
+          border: 1px solid var(--dl-border);
           overflow: hidden;
         }
         .progress-fill {
           height: 100%;
-          background: linear-gradient(90deg, #8b5cf6, #a78bfa);
+          background: var(--dl-accent);
           transition: width 0.2s ease;
         }
         .output-box {
-          background: rgba(15, 23, 42, 0.7);
-          border: 1px solid rgba(255, 255, 255, 0.08);
-          border-radius: 8px;
-          padding: 14px;
-          font-family: monospace;
-          font-size: 0.85rem;
-          min-height: 70px;
+          background: var(--dl-inset);
+          border: 1px solid var(--dl-border);
+          border-radius: var(--radius-sm, 4px);
+          padding: 0.65rem 0.75rem;
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-size: 0.74rem;
+          min-height: 56px;
+          max-height: 220px;
+          overflow-y: auto;
           white-space: pre-wrap;
-          word-break: break-all;
-          color: #a78bfa;
+          overflow-wrap: anywhere;
+          color: var(--dl-muted);
         }
-        .download-plugin-container[data-theme="light"] .output-box {
-          background: #f8fafc;
-          border-color: #e2e8f0;
-          color: #6d28d9;
-        }
+        .output-section { display: flex; flex-direction: column; gap: 0.35rem; }
+        .output-label { font-size: 0.74rem; font-weight: 600; color: var(--dl-muted); }
         .empty {
-          padding: 14px;
+          padding: 0.85rem;
           text-align: center;
-          color: #94a3b8;
-          font-size: 0.85rem;
+          color: var(--dl-muted);
+          font-size: 0.78rem;
+          border: 1px dashed var(--dl-border);
+          border-radius: var(--radius-md, 6px);
+        }
+        @media (max-width: 640px) {
+          .download-plugin-container { padding: 0.75rem; }
+          .job-top { flex-direction: column; }
         }
       </style>
 
       <div class="download-plugin-container" data-theme="${theme}">
         <div class="header">
           <div class="title-group">
-            <span class="icon">⬇️</span>
+            <span class="icon">D</span>
             <div>
               <h2>URL Downloader (mop.download)</h2>
               <p>HTTP/HTTPS URL からファイルをダウンロードして保存します</p>
@@ -318,16 +367,16 @@ class MopPluginDownload extends HTMLElement {
         </div>
 
         <div class="jobs-header">
-          <h3 style="margin: 0; font-size: 1rem;">ダウンロードジョブ</h3>
+          <h3>ダウンロードジョブ</h3>
           <button id="btn-refresh-jobs" data-test="btn-refresh-jobs" class="btn-secondary">更新</button>
         </div>
         <div id="download-jobs" class="jobs-list" data-test="download-jobs">
           <div class="empty">ジョブを読み込み中...</div>
         </div>
 
-        <div>
-          <p style="margin-bottom: 6px; font-weight: 500;">実行結果 / エラー:</p>
-          <div id="output" class="output-box" data-test="download-output">準備完了。URL を入力してダウンロードを開始してください。</div>
+        <div class="output-section">
+          <p class="output-label">実行結果 / エラー</p>
+          <div id="output" class="output-box" data-test="download-output" role="status">準備完了。URL を入力してダウンロードを開始してください。</div>
         </div>
       </div>
     `;
@@ -512,7 +561,7 @@ class MopPluginDownload extends HTMLElement {
                    <div class="job-meta" data-test="download-job-progress">${this.escapeHtml(message || (pct !== null ? pct + '%' : '処理待ち...'))}</div>`
                 : ''
             }
-            ${job.error ? `<div class="job-meta" style="color: #f87171;" data-test="download-job-error">${this.escapeHtml(job.error)}</div>` : ''}
+            ${job.error ? `<div class="job-meta job-error" data-test="download-job-error">${this.escapeHtml(job.error)}</div>` : ''}
             <div class="job-meta">ジョブ ID: ${this.escapeHtml(job.id)} / 作成者: ${this.escapeHtml(job.created_by || '')} / ${this.escapeHtml(job.created_at || '')}</div>
           </div>
         `;
