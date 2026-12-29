@@ -2,7 +2,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${VERSION:-1.0.0}"
+# Derive the default version from the workspace Cargo.toml so a release only
+# needs a single version bump. VERSION can still be overridden from the env.
+WORKSPACE_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "${ROOT_DIR}/Cargo.toml" | head -n 1)"
+VERSION="${VERSION:-${WORKSPACE_VERSION}}"
 ARCH="${ARCH:-$(uname -m)}"
 TARGET_TAR_DIR="${ROOT_DIR}/target/tarball"
 STAGE_DIR="${TARGET_TAR_DIR}/mop-${VERSION}-linux-${ARCH}"
