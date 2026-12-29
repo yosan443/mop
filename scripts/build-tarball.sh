@@ -96,6 +96,14 @@ allow_actions = ["start", "stop", "restart"]
 containers = ["komga"]
 label_selector = "mop.managed=true"
 allow_actions = ["start", "stop", "restart"]
+
+# Optional: ntfy-compatible webhook for terminal job notifications.
+# The bearer token is read at runtime from a file (0640 root:mop) or an
+# environment variable and is never written to the database.
+# [notifications.webhook]
+# endpoint = "https://ntfy.example.com"
+# topic = "mop"
+# bearer_file = "/etc/mop/webhook-token"
 EOF
 
 # install.sh
@@ -148,8 +156,14 @@ fi
 # 2. Directories
 echo "--> Setting up state and configuration directories..."
 mkdir -p /etc/mop /var/lib/mop/plugins /var/lib/mop/backups /var/log/mop
-chown -R mop:mop /var/lib/mop /var/log/mop
-chmod 0750 /var/lib/mop /var/log/mop
+# /var/lib/mop must stay traversable (0711) for the dedicated plugin users,
+# while /var/lib/mop/plugins remains root-owned (0755) so that the host
+# provenance check keeps trusting packaged plugins. Never chown recursively:
+# plugin data directories are owned by their own plugin users.
+chown root:root /var/lib/mop /var/lib/mop/plugins
+chown mop:mop /var/lib/mop/backups /var/log/mop
+chmod 0711 /var/lib/mop
+chmod 0750 /var/lib/mop/backups /var/log/mop
 
 # 3. Binary
 echo "--> Installing binary to ${BIN_DEST}..."
@@ -163,6 +177,23 @@ chown -R root:root /var/lib/mop/plugins
 chmod -R 0755 /var/lib/mop/plugins
 
 # Plugin data directories (only create missing ones; never chown existing data)
+for dir in /var/lib/mop/manga \
+           /var/lib/mop/manga/incoming \
+           /var/lib/mop/manga/output \
+           /var/lib/mop/manga/unknown \
+           /var/lib/mop/manga/work; do
+    if [ ! -d "$dir" ]; then
+        install -d -o mop-plugin-manga -g mop-plugin-manga -m 0750 "$dir"
+    fi
+done
+for dir in /var/lib/mop/video \
+           /var/lib/mop/video/incoming \
+           /var/lib/mop/video/output \
+           /var/lib/mop/video/work; do
+    if [ ! -d "$dir" ]; then
+        install -d -o mop-plugin-video -g mop-plugin-video -m 0750 "$dir"
+    fi
+done
 if [ ! -d /var/lib/mop/downloads ]; then
     install -d -o mop-plugin-download -g mop-plugin-download -m 0750 /var/lib/mop/downloads
 fi

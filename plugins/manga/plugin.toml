@@ -13,3 +13,4 @@ exec = "mop-plugin-manga"
 
 [capabilities]
 jobs = ["manga.convert", "manga.batch", "manga.inspect"]
+filesystem_write = ["/var/lib/mop/manga"]

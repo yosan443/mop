@@ -13,3 +13,4 @@ exec = "mop-plugin-video"
 
 [capabilities]
 jobs = ["video.convert", "video.batch", "video.inspect"]
+filesystem_write = ["/var/lib/mop/video"]

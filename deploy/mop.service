@@ -7,12 +7,15 @@ Wants=systemd-journald.service
 Type=simple
 User=mop
 Group=mop
-ExecStart=/usr/bin/mop serve --config /etc/mop/config.toml
+ExecStart=/usr/bin/mop serve --config /etc/mop/config.toml --systemd-transient
 Restart=always
 RestartSec=5s
 
 # State and Runtime Directories
+# /var/lib/mop is traversable (0711) for the dedicated plugin users but not
+# listable. /var/lib/mop/plugins stays root-owned (0755) for provenance checks.
 StateDirectory=mop
+StateDirectoryMode=0711
 RuntimeDirectory=mop
 RuntimeDirectoryGroup=mop-ipc
 RuntimeDirectoryMode=0750

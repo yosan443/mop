@@ -88,6 +88,14 @@ allow_actions = ["start", "stop", "restart"]
 containers = ["komga"]
 label_selector = "mop.managed=true"
 allow_actions = ["start", "stop", "restart"]
+
+# Optional: ntfy-compatible webhook for terminal job notifications.
+# The bearer token is read at runtime from a file (0640 root:mop) or an
+# environment variable and is never written to the database.
+# [notifications.webhook]
+# endpoint = "https://ntfy.example.com"
+# topic = "mop"
+# bearer_file = "/etc/mop/webhook-token"
 EOF
 chmod 0644 "${MOP_STAGE}/etc/mop/config.toml.example"
 
@@ -137,10 +145,18 @@ case "$1" in
             adduser mop systemd-journal || true
         fi
 
-        # Set permissions for state directories
+        # Set permissions for state directories.
+        # /var/lib/mop must stay traversable (0711) for the dedicated plugin
+        # users, while /var/lib/mop/plugins remains root-owned (0755) so that
+        # the host provenance check keeps trusting packaged plugins. Never
+        # chown recursively: plugin data directories are owned by their own
+        # plugin users.
         mkdir -p /var/lib/mop/plugins /var/lib/mop/backups /var/log/mop /etc/mop
-        chown -R mop:mop /var/lib/mop /var/log/mop
-        chmod 0750 /var/lib/mop /var/log/mop
+        chown root:root /var/lib/mop /var/lib/mop/plugins
+        chmod 0755 /var/lib/mop/plugins
+        chown mop:mop /var/lib/mop/backups /var/log/mop
+        chmod 0711 /var/lib/mop
+        chmod 0750 /var/lib/mop/backups /var/log/mop
 
         # Default config if not present
         if [ ! -f /etc/mop/config.toml ] && [ -f /etc/mop/config.toml.example ]; then
@@ -265,6 +281,18 @@ case "$1" in
                 mop-plugin-manga
         fi
 
+        # Create only missing default data directories; never recursively
+        # chown existing manga data.
+        for dir in /var/lib/mop/manga \
+                   /var/lib/mop/manga/incoming \
+                   /var/lib/mop/manga/output \
+                   /var/lib/mop/manga/unknown \
+                   /var/lib/mop/manga/work; do
+            if [ ! -d "$dir" ]; then
+                install -d -o mop-plugin-manga -g mop-plugin-manga -m 0750 "$dir"
+            fi
+        done
+
         # Permissions: directory is readable by mop, executable by mop-plugin-manga
         chown -R root:root /var/lib/mop/plugins/mop.manga
         chmod 0755 /var/lib/mop/plugins/mop.manga
@@ -349,6 +377,17 @@ case "$1" in
                 --gecos "mop video plugin" \
                 mop-plugin-video
         fi
+
+        # Create only missing default data directories; never recursively
+        # chown existing video data.
+        for dir in /var/lib/mop/video \
+                   /var/lib/mop/video/incoming \
+                   /var/lib/mop/video/output \
+                   /var/lib/mop/video/work; do
+            if [ ! -d "$dir" ]; then
+                install -d -o mop-plugin-video -g mop-plugin-video -m 0750 "$dir"
+            fi
+        done
 
         chown -R root:root /var/lib/mop/plugins/mop.video
         chmod 0755 /var/lib/mop/plugins/mop.video

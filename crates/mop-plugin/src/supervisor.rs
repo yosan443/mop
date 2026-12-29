@@ -823,6 +823,18 @@ impl PluginSupervisor {
         let mut is_transient = false;
         let mut transient_unit_name: Option<String> = None;
 
+        // Applied settings are needed both for the transient unit sandbox
+        // (writable paths derived from configured directory keys) and for the
+        // initialize RPC below.
+        let settings = self.settings_repo.get_applied_settings(plugin_id).await?;
+        let mut read_write_paths: Vec<String> = Vec::new();
+        for path in &manifest.capabilities.filesystem_write {
+            push_abs_dir(path, &mut read_write_paths);
+        }
+        collect_settings_write_paths(&settings, &mut read_write_paths);
+        read_write_paths.sort();
+        read_write_paths.dedup();
+
         if self.use_systemd_transient {
             // Attempt systemd StartTransientUnit via D-Bus (zbus)
             let (unit_name, pid) = self
@@ -832,6 +844,7 @@ impl PluginSupervisor {
                     &plugin_base_dir,
                     &plugin_socket,
                     &host_socket,
+                    &read_write_paths,
                 )
                 .await?;
 
@@ -940,7 +953,6 @@ impl PluginSupervisor {
         }
 
         // Initialize plugin over RPC
-        let settings = self.settings_repo.get_applied_settings(plugin_id).await?;
         let init_params = InitializeParams {
             capabilities: manifest.capabilities.clone(),
             settings: serde_json::to_value(settings).unwrap_or(serde_json::json!({})),
@@ -1003,6 +1015,7 @@ impl PluginSupervisor {
     }
 
     /// Start a transient systemd service unit via D-Bus (zbus)
+    #[allow(clippy::too_many_arguments)]
     async fn start_transient_unit(
         &self,
         plugin_id: &str,
@@ -1010,6 +1023,7 @@ impl PluginSupervisor {
         plugin_base_dir: &std::path::Path,
         plugin_socket: &std::path::Path,
         host_socket: &std::path::Path,
+        read_write_paths: &[String],
     ) -> Result<(String, u32), AppError> {
         let unit_name = format!("mop-plugin-{plugin_id}.service");
         let conn = zbus::Connection::system()
@@ -1022,6 +1036,33 @@ impl PluginSupervisor {
         let host_env = format!("MOP_HOST_SOCKET={}", host_socket.display());
         let id_env = format!("MOP_PLUGIN_ID={plugin_id}");
         let api_env = "MOP_API_VERSION=1".to_string();
+
+        // DynamicUser=yes implies ProtectSystem=strict, so the plugin can only
+        // write below the paths listed in ReadWritePaths=. Paths that do not
+        // exist (yet) are prefixed with '-' so systemd ignores them instead of
+        // refusing to start the unit. The socket directory (/run/mop/plugins)
+        // must be writable as well: /run is read-only under ProtectSystem=strict.
+        let socket_dir = plugin_socket
+            .parent()
+            .map(|p| p.to_string_lossy().to_string());
+        let rw_paths: Vec<String> = read_write_paths
+            .iter()
+            .map(|p| {
+                if std::path::Path::new(p).exists() {
+                    p.clone()
+                } else {
+                    format!("-{p}")
+                }
+            })
+            .chain(socket_dir.into_iter().map(|dir| {
+                if std::path::Path::new(&dir).exists() {
+                    dir
+                } else {
+                    format!("-{dir}")
+                }
+            }))
+            .collect();
+        let rw_path_refs: Vec<&str> = rw_paths.iter().map(String::as_str).collect();
 
         let desc = format!("mop plugin {plugin_id}");
         let sanitized_id = plugin_id
@@ -1057,6 +1098,10 @@ impl PluginSupervisor {
             ("User", user_name.as_str().into()),
             ("Restart", "no".into()),
         ];
+
+        if !rw_path_refs.is_empty() {
+            properties.push(("ReadWritePaths", rw_path_refs.clone().into()));
+        }
 
         // Attach mop-ipc supplementary group if present in system
         if crate::ipc::get_group_gid(crate::ipc::MOP_IPC_GROUP).is_some() {
@@ -1579,5 +1624,99 @@ impl PluginSupervisor {
             "Plugin directory for {plugin_id} not found in {}",
             self.plugins_dir.display()
         )))
+    }
+}
+
+/// Collect absolute directory paths from applied settings whose keys control
+/// filesystem locations (`*_dir` and `*_dirs`). Only these keys are inspected,
+/// so unrelated string settings can never widen the transient unit sandbox.
+fn collect_settings_write_paths(
+    settings: &HashMap<String, serde_json::Value>,
+    out: &mut Vec<String>,
+) {
+    for (key, value) in settings {
+        if !(key.ends_with("_dir") || key.ends_with("_dirs")) {
+            continue;
+        }
+        match value {
+            serde_json::Value::String(path) => push_abs_dir(path, out),
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    if let serde_json::Value::String(path) = item {
+                        push_abs_dir(path, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Push `path` if it is an absolute, single path without whitespace, quotes,
+/// backslashes, or control characters. `ReadWritePaths=` is a whitespace
+/// separated list, so such paths would otherwise be split into extra entries.
+fn push_abs_dir(path: &str, out: &mut Vec<String>) {
+    let trimmed = path.trim();
+    let safe = trimmed.starts_with('/')
+        && !trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\'));
+    if safe {
+        out.push(trimmed.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(pairs: &[(&str, serde_json::Value)]) -> HashMap<String, serde_json::Value> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn collects_only_directory_keys_with_absolute_paths() {
+        let s = settings(&[
+            (
+                "watch_dirs",
+                serde_json::json!(["/data/in", "relative/dir", "/data/two"]),
+            ),
+            ("output_dir", serde_json::json!("/data/out")),
+            ("publish_dir", serde_json::Value::Null),
+            ("ffmpeg_path", serde_json::json!("/usr/bin/ffmpeg")),
+            ("series_subdir", serde_json::json!(true)),
+        ]);
+        let mut out = Vec::new();
+        collect_settings_write_paths(&s, &mut out);
+        out.sort();
+        assert_eq!(out, vec!["/data/in", "/data/out", "/data/two"]);
+    }
+
+    #[test]
+    fn ignores_non_directory_keys_and_non_string_values() {
+        let s = settings(&[
+            ("workers", serde_json::json!(4)),
+            ("preset", serde_json::json!("/not/a/dir")),
+            ("work_dir", serde_json::json!([1, true])),
+        ]);
+        let mut out = Vec::new();
+        collect_settings_write_paths(&s, &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn rejects_paths_that_would_split_read_write_paths() {
+        let s = settings(&[
+            ("output_dir", serde_json::json!("/data/with space")),
+            ("work_dir", serde_json::json!("/data/with\"quote")),
+            ("unknown_dir", serde_json::json!("/data/with\\backslash")),
+            ("publish_dir", serde_json::json!("  /data/ok  ")),
+        ]);
+        let mut out = Vec::new();
+        collect_settings_write_paths(&s, &mut out);
+        assert_eq!(out, vec!["/data/ok"]);
     }
 }

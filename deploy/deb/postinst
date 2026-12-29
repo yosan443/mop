@@ -27,11 +27,17 @@ case "$1" in
         fi
 
         # 3. Create required directories
+        # /var/lib/mop is traversable (0711) for plugin users and
+        # /var/lib/mop/plugins stays root-owned for provenance checks. Never
+        # chown recursively: plugin data directories belong to plugin users.
         mkdir -p /etc/mop
         mkdir -p /var/lib/mop/plugins
         mkdir -p /var/lib/mop/backups
-        chown -R mop:mop /var/lib/mop
-        chmod 0750 /var/lib/mop
+        chown root:root /var/lib/mop /var/lib/mop/plugins
+        chmod 0755 /var/lib/mop/plugins
+        chown mop:mop /var/lib/mop/backups
+        chmod 0711 /var/lib/mop
+        chmod 0750 /var/lib/mop/backups
 
         # 4. Install default config if not present
         if [ ! -f /etc/mop/config.toml ]; then
