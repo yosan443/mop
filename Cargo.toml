@@ -14,6 +14,8 @@ members = [
     "plugins/common",
     "plugins/manga",
     "plugins/video",
+    "plugins/download",
+    "plugins/torrent",
 ]
 
 [workspace.package]
@@ -48,6 +50,7 @@ bollard = "0.18"
 
 # Web & HTTP
 axum = { version = "0.8", features = ["macros", "tokio"] }
+reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
 axum-login = "0.17"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["cors", "trace", "fs", "set-header"] }
@@ -79,3 +82,4 @@ regex = "1.11"
 tar = "0.4"
 zstd = "0.13"
 sha2 = "0.10"
+url = "2.5"

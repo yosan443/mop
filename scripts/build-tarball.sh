@@ -31,6 +31,8 @@ if [ "${SKIP_BUILD:-false}" != "true" ]; then
         -p mop-cli \
         -p mop-plugin-manga \
         -p mop-plugin-video \
+        -p mop-plugin-download \
+        -p mop-plugin-torrent \
         -p mop-plugin-hello
 fi
 
@@ -39,6 +41,8 @@ rm -rf "${STAGE_DIR}" "${TARGET_TAR_DIR}/mop-${VERSION}-linux-${ARCH}.tar.gz"
 mkdir -p "${STAGE_DIR}/bin" \
     "${STAGE_DIR}/plugins/mop.manga/${VERSION}/ui" \
     "${STAGE_DIR}/plugins/mop.video/${VERSION}/ui" \
+    "${STAGE_DIR}/plugins/mop.download/${VERSION}/ui" \
+    "${STAGE_DIR}/plugins/mop.torrent/${VERSION}/ui" \
     "${STAGE_DIR}/plugins/mop.hello/${VERSION}/ui" \
     "${STAGE_DIR}/deploy"
 
@@ -54,6 +58,14 @@ cp "${ROOT_DIR}/plugins/manga/ui/index.js" "${STAGE_DIR}/plugins/mop.manga/${VER
 cp "${RELEASE_BIN}/mop-plugin-video" "${STAGE_DIR}/plugins/mop.video/${VERSION}/mop-plugin-video"
 cp "${ROOT_DIR}/plugins/video/plugin.toml" "${STAGE_DIR}/plugins/mop.video/${VERSION}/plugin.toml"
 cp "${ROOT_DIR}/plugins/video/ui/index.js" "${STAGE_DIR}/plugins/mop.video/${VERSION}/ui/index.js"
+
+cp "${RELEASE_BIN}/mop-plugin-download" "${STAGE_DIR}/plugins/mop.download/${VERSION}/mop-plugin-download"
+cp "${ROOT_DIR}/plugins/download/plugin.toml" "${STAGE_DIR}/plugins/mop.download/${VERSION}/plugin.toml"
+cp "${ROOT_DIR}/plugins/download/ui/index.js" "${STAGE_DIR}/plugins/mop.download/${VERSION}/ui/index.js"
+
+cp "${RELEASE_BIN}/mop-plugin-torrent" "${STAGE_DIR}/plugins/mop.torrent/${VERSION}/mop-plugin-torrent"
+cp "${ROOT_DIR}/plugins/torrent/plugin.toml" "${STAGE_DIR}/plugins/mop.torrent/${VERSION}/plugin.toml"
+cp "${ROOT_DIR}/plugins/torrent/ui/index.js" "${STAGE_DIR}/plugins/mop.torrent/${VERSION}/ui/index.js"
 
 cp "${RELEASE_BIN}/mop-plugin-hello" "${STAGE_DIR}/plugins/mop.hello/${VERSION}/mop-plugin-hello"
 cp "${ROOT_DIR}/plugins/hello/plugin.toml" "${STAGE_DIR}/plugins/mop.hello/${VERSION}/plugin.toml"
@@ -126,6 +138,12 @@ fi
 if ! getent passwd mop-plugin-video >/dev/null; then
     adduser --system --ingroup mop-ipc --home /nonexistent --no-create-home --gecos "mop video plugin" mop-plugin-video
 fi
+if ! getent passwd mop-plugin-download >/dev/null; then
+    adduser --system --ingroup mop-ipc --home /nonexistent --no-create-home --gecos "mop download plugin" mop-plugin-download
+fi
+if ! getent passwd mop-plugin-torrent >/dev/null; then
+    adduser --system --ingroup mop-ipc --home /nonexistent --no-create-home --gecos "mop torrent plugin" mop-plugin-torrent
+fi
 
 # 2. Directories
 echo "--> Setting up state and configuration directories..."
@@ -143,6 +161,16 @@ echo "--> Installing first-party plugins to /var/lib/mop/plugins..."
 cp -r "${SCRIPT_DIR}/plugins/"* /var/lib/mop/plugins/
 chown -R root:root /var/lib/mop/plugins
 chmod -R 0755 /var/lib/mop/plugins
+
+# Plugin data directories (only create missing ones; never chown existing data)
+if [ ! -d /var/lib/mop/downloads ]; then
+    install -d -o mop-plugin-download -g mop-plugin-download -m 0750 /var/lib/mop/downloads
+fi
+for dir in /var/lib/mop/torrents /var/lib/mop/torrents/output /var/lib/mop/torrents/state; do
+    if [ ! -d "$dir" ]; then
+        install -d -o mop-plugin-torrent -g mop-plugin-torrent -m 0750 "$dir"
+    fi
+done
 
 # 5. Configuration
 if [ ! -f /etc/mop/config.toml ]; then

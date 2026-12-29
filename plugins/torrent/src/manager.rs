@@ -1,0 +1,460 @@
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use librqbit::api::{ApiTorrentListOpts, TorrentIdOrHash};
+use librqbit::{
+    AddTorrent, AddTorrentOptions, Api, DhtSessionConfig, ListenerOptions, Magnet, Session,
+    SessionOptions, SessionPersistenceConfig, TorrentStatsState,
+};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::config::TorrentConfig;
+use crate::paths::lexiclean;
+
+#[derive(Debug, thiserror::Error)]
+pub enum TorrentError {
+    #[error("invalid config: {0}")]
+    Config(String),
+    #[error("invalid parameters: {0}")]
+    InvalidParams(String),
+    #[error("session error: {0}")]
+    Session(String),
+    #[error("path verification failed: {0}")]
+    PathVerification(String),
+    #[error("torrent URL error: {0}")]
+    Fetch(#[from] crate::fetch::FetchError),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TorrentView {
+    pub id: Option<usize>,
+    pub info_hash: String,
+    pub name: String,
+    pub state: String,
+    pub progress: u8,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub uploaded_bytes: u64,
+    pub download_bps: u64,
+    pub upload_bps: u64,
+    pub peers: u32,
+    pub output_folder: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AddedTorrent {
+    pub id: Option<usize>,
+    pub info_hash: String,
+    pub name: Option<String>,
+}
+
+pub enum AddSource {
+    Magnet(String),
+    TorrentBytes(Vec<u8>),
+}
+
+pub fn validate_magnet(magnet: &str) -> Result<(), TorrentError> {
+    let trimmed = magnet.trim();
+    if trimmed.is_empty() {
+        return Err(TorrentError::InvalidParams(
+            "magnet link cannot be empty".to_string(),
+        ));
+    }
+    if !trimmed.starts_with("magnet:") {
+        return Err(TorrentError::InvalidParams(
+            "magnet link must start with 'magnet:'".to_string(),
+        ));
+    }
+    Magnet::parse(trimmed)
+        .map_err(|e| TorrentError::InvalidParams(format!("invalid magnet link: {e}")))?;
+    Ok(())
+}
+
+pub fn parse_torrent_id(value: Option<&Value>) -> Result<TorrentIdOrHash, TorrentError> {
+    match value {
+        Some(Value::Number(n)) => {
+            let raw = n
+                .as_u64()
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or_else(|| TorrentError::InvalidParams("invalid torrent id".to_string()))?;
+            Ok(TorrentIdOrHash::Id(raw))
+        }
+        Some(Value::String(s)) => TorrentIdOrHash::parse(s.trim())
+            .map_err(|e| TorrentError::InvalidParams(format!("invalid torrent id: {e}"))),
+        _ => Err(TorrentError::InvalidParams(
+            "missing or invalid 'id' parameter".to_string(),
+        )),
+    }
+}
+
+/// Create a librqbit session configured from `cfg`. Directories are created
+/// and canonicalized under `root` before librqbit starts any networking.
+pub async fn create_session(
+    cfg: &TorrentConfig,
+    root: &Path,
+) -> Result<Arc<Session>, TorrentError> {
+    cfg.validate_layout_in_root(root)
+        .map_err(TorrentError::Config)?;
+
+    tokio::fs::create_dir_all(&cfg.download_dir).await?;
+    tokio::fs::create_dir_all(&cfg.state_dir).await?;
+
+    let canonical_root = tokio::fs::canonicalize(root).await?;
+    let download_dir = tokio::fs::canonicalize(&cfg.download_dir).await?;
+    let state_dir = tokio::fs::canonicalize(&cfg.state_dir).await?;
+    for dir in [&download_dir, &state_dir] {
+        if !dir.starts_with(&canonical_root) {
+            return Err(TorrentError::Config(format!(
+                "{} escapes {}",
+                dir.display(),
+                canonical_root.display()
+            )));
+        }
+    }
+    if download_dir.starts_with(&state_dir) || state_dir.starts_with(&download_dir) {
+        return Err(TorrentError::Config(
+            "download_dir and state_dir must not overlap".to_string(),
+        ));
+    }
+
+    let mut options = SessionOptions {
+        persistence: Some(SessionPersistenceConfig::Json {
+            folder: Some(state_dir),
+        }),
+        client_name_and_version: Some(format!("mop-plugin-torrent/{}", env!("CARGO_PKG_VERSION"))),
+        ..Default::default()
+    };
+    options.dht = if cfg.enable_dht {
+        Some(DhtSessionConfig {
+            bootstrap_addrs: None,
+            port: None,
+            persistence: None,
+        })
+    } else {
+        None
+    };
+
+    let mut listen = ListenerOptions::default();
+    listen.listen_addr.set_port(cfg.listen_port);
+    options.listen = Some(listen);
+
+    Session::new_with_opts(download_dir, options)
+        .await
+        .map_err(|e| TorrentError::Session(e.to_string()))
+}
+
+pub fn list_torrents(session: &Arc<Session>) -> Vec<TorrentView> {
+    let api = Api::new(session.clone(), None);
+    let list = api.api_torrent_list_ext(ApiTorrentListOpts { with_stats: true });
+    list.torrents
+        .into_iter()
+        .map(|t| {
+            let (
+                state,
+                progress,
+                downloaded_bytes,
+                total_bytes,
+                uploaded_bytes,
+                download_bps,
+                upload_bps,
+                peers,
+                error,
+            ) = match &t.stats {
+                Some(stats) => {
+                    let state = match &stats.state {
+                        TorrentStatsState::Initializing { paused } => {
+                            if *paused {
+                                "paused".to_string()
+                            } else {
+                                "initializing".to_string()
+                            }
+                        }
+                        TorrentStatsState::Live => "running".to_string(),
+                        TorrentStatsState::Paused => "paused".to_string(),
+                        TorrentStatsState::Error => "error".to_string(),
+                    };
+                    let progress = if stats.finished {
+                        100
+                    } else if stats.total_bytes > 0 {
+                        ((stats.progress_bytes.min(stats.total_bytes) as f64
+                            / stats.total_bytes as f64)
+                            * 100.0)
+                            .min(100.0) as u8
+                    } else {
+                        0
+                    };
+                    let (down_bps, up_bps, peers) = match stats.live.as_ref() {
+                        Some(live) => (
+                            live.download_speed.as_bytes(),
+                            live.upload_speed.as_bytes(),
+                            live.snapshot.peer_stats.live,
+                        ),
+                        None => (0, 0, 0),
+                    };
+                    (
+                        state,
+                        progress,
+                        stats.progress_bytes,
+                        stats.total_bytes,
+                        stats.uploaded_bytes,
+                        down_bps,
+                        up_bps,
+                        peers,
+                        stats.error.clone(),
+                    )
+                }
+                None => ("unknown".to_string(), 0, 0, 0, 0, 0, 0, 0, None),
+            };
+
+            TorrentView {
+                id: t.id,
+                info_hash: t.info_hash.clone(),
+                name: t.name.unwrap_or_else(|| t.info_hash.clone()),
+                state,
+                progress,
+                downloaded_bytes,
+                total_bytes,
+                uploaded_bytes,
+                download_bps,
+                upload_bps,
+                peers,
+                output_folder: t.output_folder,
+                error,
+            }
+        })
+        .collect()
+}
+
+pub async fn add_torrent(
+    session: &Arc<Session>,
+    source: AddSource,
+) -> Result<AddedTorrent, TorrentError> {
+    let options = AddTorrentOptions {
+        overwrite: false,
+        ..Default::default()
+    };
+    let add = match source {
+        AddSource::Magnet(magnet) => AddTorrent::from_url(magnet),
+        AddSource::TorrentBytes(bytes) => AddTorrent::from_bytes(bytes),
+    };
+    let api = Api::new(session.clone(), None);
+    let resp = api
+        .api_add_torrent(add, Some(options))
+        .await
+        .map_err(|e| TorrentError::Session(e.to_string()))?;
+    Ok(AddedTorrent {
+        id: resp.id,
+        info_hash: resp.details.info_hash,
+        name: resp.details.name,
+    })
+}
+
+pub async fn pause_torrent(
+    session: &Arc<Session>,
+    id: TorrentIdOrHash,
+) -> Result<(), TorrentError> {
+    let api = Api::new(session.clone(), None);
+    api.api_torrent_action_pause(id)
+        .await
+        .map_err(|e| TorrentError::Session(e.to_string()))?;
+    Ok(())
+}
+
+pub async fn resume_torrent(
+    session: &Arc<Session>,
+    id: TorrentIdOrHash,
+) -> Result<(), TorrentError> {
+    let api = Api::new(session.clone(), None);
+    api.api_torrent_action_start(id)
+        .await
+        .map_err(|e| TorrentError::Session(e.to_string()))?;
+    Ok(())
+}
+
+pub async fn remove_torrent(
+    session: &Arc<Session>,
+    cfg: &TorrentConfig,
+    id: TorrentIdOrHash,
+    delete_files: bool,
+) -> Result<(), TorrentError> {
+    if delete_files {
+        verify_torrent_files_removable(session, cfg, id)?;
+    }
+    let api = Api::new(session.clone(), None);
+    if delete_files {
+        api.api_torrent_action_delete(id)
+            .await
+            .map_err(|e| TorrentError::Session(e.to_string()))?;
+    } else {
+        api.api_torrent_action_forget(id)
+            .await
+            .map_err(|e| TorrentError::Session(e.to_string()))?;
+    }
+    Ok(())
+}
+
+fn verify_torrent_files_removable(
+    session: &Arc<Session>,
+    cfg: &TorrentConfig,
+    id: TorrentIdOrHash,
+) -> Result<(), TorrentError> {
+    let handle = session
+        .get(id)
+        .ok_or_else(|| TorrentError::InvalidParams(format!("torrent '{id}' not found")))?;
+    let download_dir = cfg.download_dir.canonicalize().map_err(|e| {
+        TorrentError::PathVerification(format!(
+            "cannot canonicalize download_dir {}: {e}",
+            cfg.download_dir.display()
+        ))
+    })?;
+    let output_folder = handle.output_folder().canonicalize().map_err(|e| {
+        TorrentError::PathVerification(format!(
+            "cannot canonicalize torrent output folder {}: {e}",
+            handle.output_folder().display()
+        ))
+    })?;
+    if !output_folder.starts_with(&download_dir) {
+        return Err(TorrentError::PathVerification(format!(
+            "torrent output folder {} is outside download_dir {}",
+            output_folder.display(),
+            download_dir.display()
+        )));
+    }
+
+    let relative_files: Vec<PathBuf> = handle
+        .with_metadata(|meta| {
+            meta.file_infos
+                .iter()
+                .map(|f| f.relative_filename.clone())
+                .collect::<Vec<_>>()
+        })
+        .map_err(|e| {
+            TorrentError::PathVerification(format!(
+                "cannot verify torrent file list while metadata is unresolved: {e}"
+            ))
+        })?;
+
+    for rel in relative_files {
+        if rel.as_os_str().is_empty()
+            || !rel.components().all(|c| matches!(c, Component::Normal(_)))
+        {
+            return Err(TorrentError::PathVerification(format!(
+                "torrent contains unsafe relative path: {}",
+                rel.display()
+            )));
+        }
+        let candidate = output_folder.join(&rel);
+        verify_contained_path(&candidate, &download_dir)?;
+    }
+    Ok(())
+}
+
+fn verify_contained_path(path: &Path, root_canon: &Path) -> Result<(), TorrentError> {
+    let normalized = lexiclean(path);
+    if !normalized.starts_with(root_canon) {
+        return Err(TorrentError::PathVerification(format!(
+            "{} escapes {}",
+            normalized.display(),
+            root_canon.display()
+        )));
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(TorrentError::PathVerification(format!(
+                "{} is a symlink",
+                path.display()
+            )));
+        }
+    }
+    let mut cur = path.to_path_buf();
+    loop {
+        if let Ok(canon) = cur.canonicalize() {
+            if !canon.starts_with(root_canon) {
+                return Err(TorrentError::PathVerification(format!(
+                    "{} resolves to {} outside {}",
+                    path.display(),
+                    canon.display(),
+                    root_canon.display()
+                )));
+            }
+            return Ok(());
+        }
+        if !cur.pop() {
+            return Err(TorrentError::PathVerification(format!(
+                "{} has no existing ancestor under {}",
+                path.display(),
+                root_canon.display()
+            )));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_magnet_validation() {
+        assert!(
+            validate_magnet("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567").is_ok()
+        );
+        assert!(validate_magnet("").is_err());
+        assert!(validate_magnet("http://example.com/a.torrent").is_err());
+        assert!(validate_magnet("magnet:?xt=urn:btih:xyz").is_err());
+    }
+
+    #[test]
+    fn test_parse_torrent_id() {
+        let id = parse_torrent_id(Some(&serde_json::json!(7))).unwrap();
+        assert!(matches!(id, TorrentIdOrHash::Id(7)));
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let id = parse_torrent_id(Some(&serde_json::json!(hash))).unwrap();
+        assert!(matches!(id, TorrentIdOrHash::Hash(_)));
+        assert!(parse_torrent_id(None).is_err());
+        assert!(parse_torrent_id(Some(&serde_json::json!(true))).is_err());
+    }
+
+    #[test]
+    fn test_verify_contained_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let inside = root.join("sub/file.bin");
+        assert!(verify_contained_path(&inside, &root).is_ok());
+
+        let outside = tmp.path().parent().unwrap().join("outside-mop-test-file");
+        assert!(verify_contained_path(&outside, &root).is_err());
+
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(tmp.path().parent().unwrap(), &link).unwrap();
+            assert!(verify_contained_path(&link.join("x"), &root).is_err());
+            let file_link = root.join("file-link");
+            std::os::unix::fs::symlink(&inside, &file_link).unwrap();
+            assert!(verify_contained_path(&file_link, &root).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_session_creation_and_list_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("torrents");
+        let cfg = TorrentConfig {
+            download_dir: root.join("output"),
+            state_dir: root.join("state"),
+            listen_port: 0,
+            enable_dht: false,
+            allow_private_networks: true,
+        };
+        let session = create_session(&cfg, &root).await.unwrap();
+        assert!(list_torrents(&session).is_empty());
+        assert!(pause_torrent(&session, TorrentIdOrHash::Id(999))
+            .await
+            .is_err());
+        session.stop().await;
+    }
+}

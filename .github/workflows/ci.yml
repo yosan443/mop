@@ -119,7 +119,7 @@ jobs:
         run: cargo build -p mop-cli
 
       - name: Build Plugin Binaries
-        run: cargo build -p mop-plugin-hello -p mop-plugin-manga -p mop-plugin-video
+        run: cargo build -p mop-plugin-hello -p mop-plugin-manga -p mop-plugin-video -p mop-plugin-download -p mop-plugin-torrent
 
       - name: Install E2E Dependencies & Playwright Browsers
         run: |

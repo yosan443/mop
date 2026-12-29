@@ -8,7 +8,9 @@ const __dirname = path.dirname(__filename);
 
 const TEST_PORT = 18999;
 const TEST_DB = path.resolve(__dirname, '../target/e2e-test.db');
-const TEST_PLUGINS_DIR = path.resolve(__dirname, '../target/e2e-plugins');
+const TEST_PLUGINS_DIR = process.env.MOP_E2E_PLUGINS_DIR
+  ? path.resolve(process.env.MOP_E2E_PLUGINS_DIR)
+  : path.resolve(__dirname, '../target/e2e-plugins');
 const TEST_RUN_DIR = path.join(os.tmpdir(), 'mop-e2e-run');
 
 export default defineConfig({

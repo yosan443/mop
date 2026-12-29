@@ -11,7 +11,7 @@ use mop_core::models::plugin::{PluginPermissionRecord, SettingsDiff};
 use mop_core::models::JobStatus;
 use mop_db::repos::{PluginPermissionsRepo, PluginRepo, PluginSettingsRepo};
 use mop_plugin::rpc::UnixRpcClient;
-use mop_plugin_sdk::{RpcError, RpcRequest, RpcResponse};
+use mop_plugin_sdk::{PluginStatus, RpcError, RpcRequest, RpcResponse};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -30,6 +30,13 @@ pub struct PluginDetailResponse {
     pub manifest_json: Option<String>,
     pub permissions: Vec<PluginPermissionRecord>,
     pub applied_settings: Option<HashMap<String, Value>>,
+    /// Live `status` RPC payload for running plugins (absent otherwise).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_status: Option<PluginStatus>,
+    /// Explains why no live status is present: `status unsupported: ...` when
+    /// the plugin lacks the RPC, `status unavailable: ...` otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_status_error: Option<String>,
 }
 
 async fn list_plugins_internal(
@@ -46,6 +53,10 @@ async fn list_plugins_internal(
         )
     })?;
 
+    // Aggregate read-only runtime status with a bounded, cached probe; this
+    // GET path must never consume the action rate limiter.
+    let runtime_probes = state.plugin_supervisor.runtime_statuses_for(&plugins).await;
+
     let mut response = Vec::new();
     for p in plugins {
         let perms = perms_repo.list_permissions(&p.id).await.unwrap_or_default();
@@ -54,6 +65,7 @@ async fn list_plugins_internal(
             .await
             .ok()
             .map(|s| s.into_iter().collect());
+        let probe = runtime_probes.get(&p.id);
 
         response.push(PluginDetailResponse {
             id: p.id,
@@ -70,6 +82,8 @@ async fn list_plugins_internal(
             manifest_json: Some(p.manifest_json),
             permissions: perms,
             applied_settings,
+            runtime_status: probe.and_then(|pr| pr.status.clone()),
+            runtime_status_error: probe.and_then(|pr| pr.error.clone()),
         });
     }
 
@@ -214,13 +228,42 @@ pub async fn get_plugin_settings_diff(
     Ok(Json(diff))
 }
 
+/// Roll an Apply back to the previous applied snapshot and reopen the
+/// attempted draft so the user's changes survive a failed lifecycle step.
+async fn rollback_settings_apply(
+    settings_repo: &PluginSettingsRepo,
+    id: &str,
+    previous_applied: &HashMap<String, Value>,
+    attempted: &HashMap<String, Value>,
+    updated_by: &str,
+) {
+    if let Err(e) = settings_repo
+        .replace_applied_settings(id, previous_applied)
+        .await
+    {
+        warn!("Failed to restore applied settings for plugin {id}: {e}");
+    }
+    if let Err(e) = settings_repo
+        .replace_draft_settings(id, attempted, updated_by)
+        .await
+    {
+        warn!("Failed to reopen draft settings for plugin {id}: {e}");
+    }
+}
+
 /// POST /api/v1/plugins/{id}/settings/apply (Admin)
 pub async fn apply_plugin_settings(
     State(state): State<AppState>,
-    RequireAdmin(_admin): RequireAdmin,
+    RequireAdmin(admin): RequireAdmin,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<ErrorResponse>)> {
     let settings_repo = PluginSettingsRepo::new(state.pool.clone());
+    let previous_applied = settings_repo.get_applied_settings(&id).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse::from(e)),
+        )
+    })?;
     let draft_settings = settings_repo.get_draft_settings(&id).await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -230,7 +273,8 @@ pub async fn apply_plugin_settings(
 
     let socket_path = state.plugin_supervisor.plugin_socket_path(&id);
 
-    // 1. If plugin backend process is active (socket exists), run config.validate first
+    // 1. If the plugin backend is active (socket exists), run config.validate
+    //    first. Rejection leaves the draft untouched for correction.
     if socket_path.exists() {
         let client = UnixRpcClient::new(&socket_path);
         let params = serde_json::to_value(&draft_settings).unwrap_or(serde_json::json!({}));
@@ -261,30 +305,54 @@ pub async fn apply_plugin_settings(
         }
     }
 
-    // 2. Promote draft settings to applied
+    // 2. Promote draft settings to applied (transaction clears the draft).
     let new_applied = settings_repo
         .apply_draft_settings(&id)
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(ErrorResponse::from(e))))?;
 
-    // 3. Forward config.apply RPC to running plugin process if socket exists
+    // 3. Forward config.apply to the running plugin process if the socket
+    //    exists. Errors are no longer ignored: the DB promotion is rolled
+    //    back to the previous applied settings and the draft is reopened so a
+    //    rejection cannot silently leave DB and process out of sync.
     if socket_path.exists() {
         let client = UnixRpcClient::new(&socket_path);
         let params = serde_json::to_value(&new_applied).unwrap_or(serde_json::json!({}));
-        let _ = client.call("config.apply", Some(params)).await;
+        if let Err(e) = client.call("config.apply", Some(params)).await {
+            rollback_settings_apply(
+                &settings_repo,
+                &id,
+                &previous_applied,
+                &new_applied,
+                &admin.username,
+            )
+            .await;
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(ErrorResponse::from(AppError::Validation(format!(
+                    "Plugin config.apply rejected the draft settings: {e}"
+                )))),
+            ));
+        }
     }
 
-    // 4. Gracefully restart plugin process
-    state
-        .plugin_supervisor
-        .restart_plugin_process(&id)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse::from(e)),
-            )
-        })?;
+    // 4. Gracefully restart the plugin process so the promoted settings take
+    //    effect. If the restart fails, restore the previous applied settings
+    //    and keep the attempted draft for a retry.
+    if let Err(e) = state.plugin_supervisor.restart_plugin_process(&id).await {
+        rollback_settings_apply(
+            &settings_repo,
+            &id,
+            &previous_applied,
+            &new_applied,
+            &admin.username,
+        )
+        .await;
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse::from(e)),
+        ));
+    }
 
     Ok(Json(serde_json::json!({ "status": "applied", "id": id })))
 }
@@ -298,8 +366,9 @@ pub async fn proxy_plugin_rpc(
 ) -> Result<Json<RpcResponse>, (StatusCode, Json<ErrorResponse>)> {
     // 1. Role-based Access Control per RPC method (SPEC §13.2 & M4 Requirements)
     match req.method.as_str() {
-        "describe" | "doctor" | "config.schema" => {
-            // Viewer+ allowed
+        "describe" | "doctor" | "config.schema" | "status" => {
+            // Viewer+ allowed. `status` is read-only; it stays subject to the
+            // generic action rate limiter below, which is NOT loosened here.
         }
         "job.submit" | "job.cancel" => {
             if !user.role.can_operate() {

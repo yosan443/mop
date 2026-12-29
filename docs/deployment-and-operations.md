@@ -15,7 +15,7 @@
 ### セキュリティ不変条件 (SPEC §19)
 - mop デーモンは **root で動作しません**。専用システムユーザー `mop` (グループ `mop`) で実行されます。
 - `systemctl` や `docker` CLI のサブプロセス実行は行わず、D-Bus (`zbus`) および Docker Engine API (`bollard`) 経由でのみ制御します。
-- 各プラグインは別プロセス・別システムユーザー (`mop-plugin-manga`, `mop-plugin-video` 等) として起動され、共有グループ `mop-ipc` (パーミッション `2770`) を介して Unix socket 通信を行います。
+- 各プラグインは別プロセス・別システムユーザー (`mop-plugin-manga`, `mop-plugin-video`, `mop-plugin-download`, `mop-plugin-torrent` 等) として起動され、共有グループ `mop-ipc` (パーミッション `2770`) を介して Unix socket 通信を行います。
 
 ---
 
@@ -33,7 +33,9 @@ sudo apt-get install -y systemd policykit-1 libsqlite3-0
 # mop 本体および推奨プラグインのインストール
 sudo dpkg -i mop_0.1.0_amd64.deb \
             mop-plugin-manga_0.1.0_amd64.deb \
-            mop-plugin-video_0.1.0_amd64.deb
+            mop-plugin-video_0.1.0_amd64.deb \
+            mop-plugin-download_0.1.0_amd64.deb \
+            mop-plugin-torrent_0.1.0_amd64.deb
 
 # 依存関係が不足している場合の修復
 sudo apt-get install -f
@@ -41,9 +43,9 @@ sudo apt-get install -f
 
 インストール時に以下が自動実行されます:
 1. システムグループ `mop`, `mop-ipc` の作成
-2. システムユーザー `mop`, `mop-plugin-manga`, `mop-plugin-video` の作成
+2. システムユーザー `mop`, `mop-plugin-manga`, `mop-plugin-video`, `mop-plugin-download`, `mop-plugin-torrent` の作成
 3. `mop` ユーザーへの `mop-ipc` および `systemd-journal` グループの付与
-4. ディレクトリ `/var/lib/mop` (0750), `/etc/mop` の作成
+4. ディレクトリ `/var/lib/mop` (0750), `/etc/mop` の作成。プラグイン用データディレクトリ (`/var/lib/mop/downloads`, `/var/lib/mop/torrents/{output,state}` など) は既存データを変更せず、未作成の場合のみ専用ユーザー所有で作成
 5. 初回設定ファイル `/etc/mop/config.toml` の生成
 6. polkit 認可ルール `/etc/polkit-1/rules.d/50-mop.rules` の生成
 7. systemd サービス `mop.service` の登録と自動起動有効化

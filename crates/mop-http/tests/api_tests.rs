@@ -1408,3 +1408,449 @@ async fn test_backup_api_rbac_and_execution() {
         .unwrap()
         .ends_with(".tar.zst"));
 }
+
+const API_BACKEND_PY: &str = r#"#!/usr/bin/env python3
+import os, socket, json, sys
+
+sock_path = os.environ.get("MOP_PLUGIN_SOCKET", "")
+if not sock_path:
+    sys.exit(1)
+plugin_id = os.environ.get("MOP_PLUGIN_ID", "")
+
+if os.path.exists(sock_path):
+    try:
+        os.remove(sock_path)
+    except Exception:
+        pass
+
+def respond(f, req, result=None, error=None):
+    res = {"jsonrpc": "2.0", "id": req.get("id")}
+    if error is not None:
+        res["error"] = error
+    else:
+        res["result"] = result
+    f.write((json.dumps(res) + "\n").encode("utf-8"))
+    f.flush()
+
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sock_path)
+s.listen(16)
+
+while True:
+    conn, _ = s.accept()
+    try:
+        f = conn.makefile("rwb", buffering=0)
+        line = f.readline()
+        if not line:
+            conn.close()
+            continue
+        req = json.loads(line.decode("utf-8").strip())
+        method = req.get("method", "")
+        if method == "initialize":
+            respond(f, req, {"status": "ok"})
+        elif method == "status":
+            if plugin_id == "mop.video":
+                respond(f, req, error={"code": -32601, "message": "Unknown method 'status'"})
+            else:
+                respond(f, req, {
+                    "watching": False, "watched_dirs": 0, "last_event_at": None,
+                    "files_processed": 0,
+                    "started_at": "2026-09-07T00:00:00+00:00", "error": None,
+                })
+        elif method == "config.validate":
+            respond(f, req, {"valid": True})
+        elif method == "config.apply":
+            if plugin_id == "mop.video":
+                respond(f, req, error={"code": -32602, "message": "Layout validation failed: overlap"})
+            else:
+                respond(f, req, {"status": "ok"})
+        elif method == "shutdown":
+            try:
+                respond(f, req, {"status": "ok"})
+            except Exception:
+                pass
+            conn.close()
+            sys.exit(0)
+        else:
+            respond(f, req, {"status": "ok"})
+        conn.close()
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+"#;
+
+fn api_request(
+    method: &str,
+    uri: &str,
+    cookie: Option<&str>,
+    json_body: Option<serde_json::Value>,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::ORIGIN, "http://localhost");
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    if json_body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    let body = match json_body {
+        Some(v) => Body::from(serde_json::to_vec(&v).unwrap()),
+        None => Body::empty(),
+    };
+    builder.body(body).unwrap()
+}
+
+async fn api_body(res: axum::response::Response) -> serde_json::Value {
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn api_call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    cookie: Option<&str>,
+    json_body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let res = app
+        .clone()
+        .oneshot(api_request(method, uri, cookie, json_body))
+        .await
+        .unwrap();
+    let status = res.status();
+    let body = if status == StatusCode::NO_CONTENT {
+        serde_json::Value::Null
+    } else {
+        api_body(res).await
+    };
+    (status, body)
+}
+
+fn write_api_plugin(plugins_dir: &std::path::Path, id: &str, jobs: &[&str]) {
+    let dir = plugins_dir.join(id).join("1.0.0");
+    std::fs::create_dir_all(&dir).unwrap();
+    let jobs_list = jobs
+        .iter()
+        .map(|j| format!("\"{j}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let manifest_toml = format!(
+        r#"
+id = "{id}"
+name = "{id}"
+version = "1.0.0"
+api_version = "1"
+
+[backend]
+exec = "backend.py"
+
+[capabilities]
+jobs = [{jobs_list}]
+"#
+    );
+    std::fs::write(dir.join("plugin.toml"), manifest_toml).unwrap();
+    let script_path = dir.join("backend.py");
+    std::fs::write(&script_path, API_BACKEND_PY).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// Live end-to-end coverage for M7 host behaviour:
+/// - first-party trusted plugins auto-approve and start on the first scan;
+/// - GET /plugins exposes runtime_status (ok) and distinguishes `status
+///   unsupported` from an unavailable state via runtime_status_error without
+///   consuming the action rate limiter;
+/// - the read-only `status` RPC is viewer-allowed but still rate limited;
+/// - settings Apply promotes only when the live plugin accepts config.apply,
+///   and a rejection rolls the DB back and reopens the draft.
+#[tokio::test]
+async fn test_live_plugin_autoapproval_status_and_safe_apply() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let plugins_dir = tmp_dir.path().join("plugins");
+    let run_dir = tmp_dir.path().join("run");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::create_dir_all(&run_dir).unwrap();
+
+    write_api_plugin(&plugins_dir, "mop.manga", &["manga.convert"]);
+    write_api_plugin(&plugins_dir, "mop.video", &["video.transcode"]);
+
+    let mut config = Config::default();
+    config.plugins.dir = plugins_dir;
+    config.plugins.run_dir = run_dir;
+    let (app, pool, _tmp) = setup_custom_app(config).await;
+
+    // Register admin (capture the session cookie) and a viewer.
+    let reg_req = api_request(
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(serde_json::json!({
+            "username": "admin",
+            "password": "Password12345!"
+        })),
+    );
+    let reg_res = app.clone().oneshot(reg_req).await.unwrap();
+    assert_eq!(reg_res.status(), StatusCode::CREATED);
+    let admin_cookie = reg_res
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let create_viewer = api_request(
+        "POST",
+        "/api/v1/users",
+        Some(&admin_cookie),
+        Some(serde_json::json!({
+            "username": "viewer",
+            "password": "Password12345!",
+            "role": "viewer"
+        })),
+    );
+    let create_res = app.clone().oneshot(create_viewer).await.unwrap();
+    assert_eq!(create_res.status(), StatusCode::CREATED);
+
+    let login_req = api_request(
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(serde_json::json!({
+            "username": "viewer",
+            "password": "Password12345!"
+        })),
+    );
+    let login_res = app.clone().oneshot(login_req).await.unwrap();
+    assert_eq!(login_res.status(), StatusCode::OK);
+    let viewer_cookie = login_res
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    // Refresh serializes with the boot scan and auto-approves both trusted
+    // first-party plugins.
+    let (refresh_status, _) = api_call(
+        &app,
+        "POST",
+        "/api/v1/plugins/refresh",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(refresh_status, StatusCode::OK);
+
+    // Poll until the live runtime_status probe is visible for mop.manga.
+    let mut manga_runtime: Option<serde_json::Value> = None;
+    let mut video_error: Option<String> = None;
+    for _ in 0..50 {
+        let (status, body) =
+            api_call(&app, "GET", "/api/v1/plugins", Some(&viewer_cookie), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let plugins = body.as_array().unwrap().clone();
+        let manga = plugins
+            .iter()
+            .find(|p| p["id"] == "mop.manga")
+            .expect("mop.manga present");
+        if !manga["runtime_status"].is_null() {
+            manga_runtime = Some(manga["runtime_status"].clone());
+        }
+        if let Some(video) = plugins.iter().find(|p| p["id"] == "mop.video") {
+            if let Some(err) = video["runtime_status_error"].as_str() {
+                video_error = Some(err.to_string());
+            }
+        }
+        if manga_runtime.is_some() && video_error.is_some() {
+            break;
+        }
+        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+    }
+
+    // mop.manga: running + supported status payload.
+    let manga_runtime = manga_runtime.expect("mop.manga runtime_status present");
+    assert_eq!(manga_runtime["watching"], false);
+    assert_eq!(manga_runtime["watched_dirs"], 0);
+    assert_eq!(manga_runtime["files_processed"], 0);
+
+    // mop.video: running but does not implement the status RPC.
+    let video_error = video_error.expect("mop.video runtime_status_error present");
+    assert!(
+        video_error.starts_with("status unsupported:"),
+        "unexpected error: {video_error}"
+    );
+
+    // Auto-approval is bootstrapped through the audit service.
+    let audits = AuditRepo::list(&pool).await.unwrap();
+    let approvals: Vec<_> = audits
+        .iter()
+        .filter(|a| a.action == "plugin.auto_approve" && a.result == AuditResult::Success)
+        .collect();
+    assert!(
+        approvals
+            .iter()
+            .any(|a| a.resource_id.as_deref() == Some("mop.manga")),
+        "mop.manga auto-approve must be audited"
+    );
+    assert!(
+        approvals
+            .iter()
+            .any(|a| a.resource_id.as_deref() == Some("mop.video")),
+        "mop.video auto-approve must be audited"
+    );
+
+    // GET aggregation must not consume the action rate limiter: 12 successive
+    // list reads (over the 10/min action budget) all succeed.
+    for _ in 0..12 {
+        let (status, _) =
+            api_call(&app, "GET", "/api/v1/plugins", Some(&viewer_cookie), None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    // Read-only `status` RPC is viewer-allowed but still action rate limited:
+    // the 10 allowed calls succeed, the 11th is throttled.
+    let mut last_status: Option<StatusCode> = None;
+    for _ in 0..11 {
+        let (status, _body) = api_call(
+            &app,
+            "POST",
+            "/api/v1/plugins/mop.manga/rpc",
+            Some(&viewer_cookie),
+            Some(serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "status",
+                "params": null,
+                "id": 1
+            })),
+        )
+        .await;
+        last_status = Some(status);
+    }
+    assert_eq!(last_status, Some(StatusCode::TOO_MANY_REQUESTS));
+
+    // State-changing job.submit stays forbidden for viewers.
+    let (job_status, _) = api_call(
+        &app,
+        "POST",
+        "/api/v1/plugins/mop.manga/rpc",
+        Some(&viewer_cookie),
+        Some(serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "job.submit",
+            "params": { "job_type": "manga.convert" },
+            "id": 2
+        })),
+    )
+    .await;
+    assert_eq!(job_status, StatusCode::FORBIDDEN);
+
+    // Safe Apply success on mop.manga: promotion only after the live plugin
+    // accepts config.apply, followed by a restart.
+    let (save_status, _) = api_call(
+        &app,
+        "PUT",
+        "/api/v1/plugins/mop.manga/settings",
+        Some(&admin_cookie),
+        Some(serde_json::json!({
+            "settings": { "greeting": "Konnichiwa" }
+        })),
+    )
+    .await;
+    assert_eq!(save_status, StatusCode::OK);
+
+    let (apply_status, apply_body) = api_call(
+        &app,
+        "POST",
+        "/api/v1/plugins/mop.manga/settings/apply",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(apply_status, StatusCode::OK, "apply body: {apply_body}");
+
+    let (settings_status, settings_body) = api_call(
+        &app,
+        "GET",
+        "/api/v1/plugins/mop.manga/settings",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(settings_status, StatusCode::OK);
+    assert_eq!(settings_body["applied"]["greeting"], "Konnichiwa");
+    assert_eq!(settings_body["diff"]["items"].as_array().unwrap().len(), 0);
+
+    // Safe Apply rejection on mop.video: the plugin's config.apply fails, so
+    // the DB promotion is rolled back and the draft is reopened.
+    let (save_status, _) = api_call(
+        &app,
+        "PUT",
+        "/api/v1/plugins/mop.video/settings",
+        Some(&admin_cookie),
+        Some(serde_json::json!({
+            "settings": { "port": 99999 }
+        })),
+    )
+    .await;
+    assert_eq!(save_status, StatusCode::OK);
+
+    let (apply_status, apply_body) = api_call(
+        &app,
+        "POST",
+        "/api/v1/plugins/mop.video/settings/apply",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        apply_status,
+        StatusCode::BAD_REQUEST,
+        "apply body: {apply_body}"
+    );
+
+    let (settings_status, settings_body) = api_call(
+        &app,
+        "GET",
+        "/api/v1/plugins/mop.video/settings",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(settings_status, StatusCode::OK);
+    assert_eq!(
+        settings_body["diff"]["items"][0]["draft_value"], 99999,
+        "failed Apply must reopen the draft"
+    );
+    assert_eq!(
+        settings_body["diff"]["items"][0]["applied_value"],
+        serde_json::Value::Null,
+        "failed Apply must not promote the draft"
+    );
+
+    // Cleanup: stop the live plugin processes.
+    let _ = api_call(
+        &app,
+        "POST",
+        "/api/v1/plugins/mop.manga/disable",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    let _ = api_call(
+        &app,
+        "POST",
+        "/api/v1/plugins/mop.video/disable",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+}

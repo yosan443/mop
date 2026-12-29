@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -320,6 +322,120 @@ pub struct JobCancelParams {
     pub job_id: String,
 }
 
+// -----------------------------------------------------------------------------
+// Plugin Runtime Status (SPEC.md §13.3 status RPC)
+// -----------------------------------------------------------------------------
+
+/// Snapshot returned by the read-only `status` RPC.
+///
+/// `watching` is derived from the number of directories actually registered
+/// with the OS watcher (not the configured count). `last_event_at` stays
+/// `None` until the watcher observes a relevant filesystem event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginStatus {
+    /// Whether the plugin is actively monitoring at least one directory.
+    pub watching: bool,
+    /// Number of watch directories successfully registered with the OS.
+    pub watched_dirs: usize,
+    /// UTC RFC 3339 timestamp of the most recent observed filesystem event.
+    pub last_event_at: Option<String>,
+    /// Number of successful input conversions since process start.
+    pub files_processed: u64,
+    /// UTC RFC 3339 accumulation start time (process start).
+    pub started_at: String,
+    /// Watch-related failure description, if any.
+    pub error: Option<String>,
+}
+
+/// Shared, thread-safe runtime statistics used by the watcher, the worker
+/// pool and the read-only `status` RPC so that all three observe one counter
+/// set and never double-count.
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeStatus {
+    inner: Arc<std::sync::Mutex<RuntimeStatusInner>>,
+}
+
+#[derive(Debug)]
+struct RuntimeStatusInner {
+    started_at: DateTime<Utc>,
+    watched_dirs: usize,
+    error: Option<String>,
+    last_event_at: Option<DateTime<Utc>>,
+    files_processed: u64,
+}
+
+impl Default for RuntimeStatusInner {
+    fn default() -> Self {
+        Self {
+            started_at: Utc::now(),
+            watched_dirs: 0,
+            error: None,
+            last_event_at: None,
+            files_processed: 0,
+        }
+    }
+}
+
+impl RuntimeStatus {
+    /// Create a fresh tracker; accumulation starts at the current time.
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(std::sync::Mutex::new(RuntimeStatusInner::default())),
+        }
+    }
+
+    /// Record the number of directories actually watched and an optional
+    /// failure explaining why some configured directories were not watched.
+    pub fn set_watch_state(&self, watched_dirs: usize, error: Option<String>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.watched_dirs = watched_dirs;
+            g.error = error;
+        }
+    }
+
+    /// Record a runtime watch failure (e.g. an error from the notify stream).
+    pub fn report_watch_error(&self, message: impl Into<String>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.error = Some(message.into());
+        }
+    }
+
+    /// Record a relevant filesystem event at the current time.
+    pub fn record_event(&self) {
+        self.record_event_at(Utc::now());
+    }
+
+    /// Record a relevant filesystem event at an explicit time (testability).
+    pub fn record_event_at(&self, at: DateTime<Utc>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.last_event_at = Some(at);
+        }
+    }
+
+    /// Count one successfully processed input file.
+    pub fn record_success(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.files_processed = g.files_processed.saturating_add(1);
+        }
+    }
+
+    /// Take an immutable snapshot of the current runtime state.
+    pub fn snapshot(&self) -> PluginStatus {
+        let g = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        PluginStatus {
+            watching: g.watched_dirs > 0,
+            watched_dirs: g.watched_dirs,
+            last_event_at: g.last_event_at.map(|t| t.to_rfc3339()),
+            files_processed: g.files_processed,
+            started_at: g.started_at.to_rfc3339(),
+            error: g.error.clone(),
+        }
+    }
+}
+
 // Plugin -> Host Notifications
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobProgressParams {
@@ -342,4 +458,93 @@ pub struct JobFinishedParams {
     pub job_id: String,
     pub status: String, // "completed", "failed", "cancelled"
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_status_serializes_all_fields() {
+        let status = PluginStatus {
+            watching: true,
+            watched_dirs: 2,
+            last_event_at: Some("2026-09-07T02:00:00+00:00".to_string()),
+            files_processed: 4,
+            started_at: "2026-09-07T01:00:00+00:00".to_string(),
+            error: None,
+        };
+
+        let v = serde_json::to_value(&status).unwrap();
+        assert_eq!(v["watching"], true);
+        assert_eq!(v["watched_dirs"], 2);
+        assert_eq!(v["files_processed"], 4);
+        assert_eq!(v["last_event_at"], "2026-09-07T02:00:00+00:00");
+        assert_eq!(v["started_at"], "2026-09-07T01:00:00+00:00");
+        assert!(v.get("error").unwrap().is_null());
+
+        let back: PluginStatus = serde_json::from_value(v).unwrap();
+        assert_eq!(back, status);
+    }
+
+    #[test]
+    fn runtime_status_default_snapshot() {
+        let status = RuntimeStatus::new().snapshot();
+        assert!(!status.watching);
+        assert_eq!(status.watched_dirs, 0);
+        assert!(status.last_event_at.is_none());
+        assert_eq!(status.files_processed, 0);
+        assert!(status.error.is_none());
+        assert!(DateTime::parse_from_rfc3339(&status.started_at).is_ok());
+    }
+
+    #[test]
+    fn runtime_status_tracks_watch_state_events_and_counts() {
+        let rs = RuntimeStatus::new();
+        assert_eq!(rs.snapshot().watched_dirs, 0);
+
+        rs.set_watch_state(2, None);
+        let snapshot = rs.snapshot();
+        assert!(snapshot.watching);
+        assert_eq!(snapshot.watched_dirs, 2);
+        assert!(snapshot.last_event_at.is_none());
+
+        let event_at = DateTime::parse_from_rfc3339("2026-09-07T03:04:05+00:00")
+            .unwrap()
+            .with_timezone(&Utc);
+        rs.record_event_at(event_at);
+        rs.record_success();
+        rs.record_success();
+
+        let snapshot = rs.snapshot();
+        assert_eq!(snapshot.files_processed, 2);
+        let parsed =
+            DateTime::parse_from_rfc3339(snapshot.last_event_at.as_deref().unwrap()).unwrap();
+        assert_eq!(parsed, event_at);
+    }
+
+    #[test]
+    fn runtime_status_watch_failure_clears_watching() {
+        let rs = RuntimeStatus::new();
+        rs.set_watch_state(
+            0,
+            Some("watch directory does not exist: /var/lib/mop/manga/incoming".to_string()),
+        );
+        let snapshot = rs.snapshot();
+        assert!(!snapshot.watching);
+        assert_eq!(snapshot.watched_dirs, 0);
+        assert!(snapshot
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("does not exist"));
+
+        rs.report_watch_error("notify error: watcher stream broken");
+        assert!(rs
+            .snapshot()
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("notify error"));
+    }
 }

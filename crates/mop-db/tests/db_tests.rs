@@ -40,3 +40,42 @@ async fn test_db_init_and_user_repo() {
     assert_eq!(fetched_user.username, "admin");
     assert_eq!(fetched_user.role, Role::Admin);
 }
+
+#[tokio::test]
+async fn test_migrations_add_notification_outbox() {
+    let tmp = NamedTempFile::new().unwrap();
+    let db_path = tmp.path();
+
+    let pool = create_sqlite_pool(db_path)
+        .await
+        .expect("Pool creation failed");
+    run_migrations(&pool).await.expect("Migration failed");
+
+    // Both migrations must be recorded.
+    let versions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM schema_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(versions, 2);
+
+    let table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        table, 1,
+        "notification_outbox table must exist after migrations"
+    );
+
+    // Re-running migrations must be a no-op (idempotent version tracking).
+    run_migrations(&pool)
+        .await
+        .expect("Second migration run failed");
+    let versions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM schema_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(versions, 2);
+}

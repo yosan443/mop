@@ -16,6 +16,12 @@ impl PluginRepo {
         Self { pool }
     }
 
+    /// Expose the underlying pool (used by the plugin supervisor for audit
+    /// logging without owning a second connection handle).
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
     pub async fn list_plugins(&self) -> Result<Vec<PluginRecord>, AppError> {
         let rows = sqlx::query(
             "SELECT id, name, version, enabled, state, manifest_json, installed_at, enabled_at FROM plugins ORDER BY id ASC"
@@ -413,6 +419,91 @@ impl PluginSettingsRepo {
             .await
             .map_err(|e| AppError::Database(e.to_string()))?;
         self.get_applied_settings(plugin_id).await
+    }
+
+    /// Replace all applied settings for a plugin with `settings`. Used to roll
+    /// an Apply back to the previous applied snapshot when a later lifecycle
+    /// step fails.
+    pub async fn replace_applied_settings(
+        &self,
+        plugin_id: &str,
+        settings: &HashMap<String, serde_json::Value>,
+    ) -> Result<(), AppError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+
+        sqlx::query("DELETE FROM plugin_settings WHERE plugin_id = ?")
+            .bind(plugin_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+
+        let now_str = Utc::now().to_rfc3339();
+        for (key, val) in settings {
+            let value_json = serde_json::to_string(val).unwrap_or_default();
+            sqlx::query(
+                "INSERT INTO plugin_settings (plugin_id, key, value_json, updated_at)
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(plugin_id)
+            .bind(key)
+            .bind(value_json)
+            .bind(&now_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Replace the full draft for a plugin with `settings`. Used to reopen the
+    /// attempted draft after a failed Apply so the user's work is preserved.
+    pub async fn replace_draft_settings(
+        &self,
+        plugin_id: &str,
+        settings: &HashMap<String, serde_json::Value>,
+        updated_by: &str,
+    ) -> Result<(), AppError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+
+        sqlx::query("DELETE FROM plugin_settings_draft WHERE plugin_id = ?")
+            .bind(plugin_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+
+        let now_str = Utc::now().to_rfc3339();
+        for (key, val) in settings {
+            let value_json = serde_json::to_string(val).unwrap_or_default();
+            sqlx::query(
+                "INSERT INTO plugin_settings_draft (plugin_id, key, value_json, updated_by, updated_at)
+                 VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(plugin_id)
+            .bind(key)
+            .bind(value_json)
+            .bind(updated_by)
+            .bind(&now_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
     }
 
     pub async fn get_settings_diff(&self, plugin_id: &str) -> Result<SettingsDiff, AppError> {

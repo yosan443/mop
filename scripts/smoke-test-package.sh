@@ -10,16 +10,20 @@ echo "=== Starting Smoke Test for mop Debian Packages ==="
 MOP_DEB="$(ls "${TARGET_DEB_DIR}"/mop_*_*.deb 2>/dev/null | head -n 1 || true)"
 MANGA_DEB="$(ls "${TARGET_DEB_DIR}"/mop-plugin-manga_*_*.deb 2>/dev/null | head -n 1 || true)"
 VIDEO_DEB="$(ls "${TARGET_DEB_DIR}"/mop-plugin-video_*_*.deb 2>/dev/null | head -n 1 || true)"
+DOWNLOAD_DEB="$(ls "${TARGET_DEB_DIR}"/mop-plugin-download_*_*.deb 2>/dev/null | head -n 1 || true)"
+TORRENT_DEB="$(ls "${TARGET_DEB_DIR}"/mop-plugin-torrent_*_*.deb 2>/dev/null | head -n 1 || true)"
 
-if [ -z "${MOP_DEB}" ] || [ -z "${MANGA_DEB}" ] || [ -z "${VIDEO_DEB}" ]; then
+if [ -z "${MOP_DEB}" ] || [ -z "${MANGA_DEB}" ] || [ -z "${VIDEO_DEB}" ] || [ -z "${DOWNLOAD_DEB}" ] || [ -z "${TORRENT_DEB}" ]; then
     echo "Error: Deb packages not found in ${TARGET_DEB_DIR}. Run scripts/build-deb.sh first." >&2
     exit 1
 fi
 
 echo "Packages to test:"
-echo "  - mop:               ${MOP_DEB}"
-echo "  - mop-plugin-manga:  ${MANGA_DEB}"
-echo "  - mop-plugin-video:  ${VIDEO_DEB}"
+echo "  - mop:                 ${MOP_DEB}"
+echo "  - mop-plugin-manga:    ${MANGA_DEB}"
+echo "  - mop-plugin-video:    ${VIDEO_DEB}"
+echo "  - mop-plugin-download: ${DOWNLOAD_DEB}"
+echo "  - mop-plugin-torrent:  ${TORRENT_DEB}"
 
 # ------------------------------------------------------------------------------
 # 1. Metadata Verification (dpkg-deb -I)
@@ -50,6 +54,18 @@ echo "${VIDEO_INFO}" | grep -q "Depends:.*mop (="
 echo "${VIDEO_INFO}" | grep -q "ffmpeg"
 echo "  ✓ mop-plugin-video control metadata verified"
 
+# mop-plugin-download
+DOWNLOAD_INFO="$(dpkg-deb -I "${DOWNLOAD_DEB}")"
+echo "${DOWNLOAD_INFO}" | grep -q "^ Package: mop-plugin-download$"
+echo "${DOWNLOAD_INFO}" | grep -q "Depends:.*mop (="
+echo "  ✓ mop-plugin-download control metadata verified"
+
+# mop-plugin-torrent
+TORRENT_INFO="$(dpkg-deb -I "${TORRENT_DEB}")"
+echo "${TORRENT_INFO}" | grep -q "^ Package: mop-plugin-torrent$"
+echo "${TORRENT_INFO}" | grep -q "Depends:.*mop (="
+echo "  ✓ mop-plugin-torrent control metadata verified"
+
 # ------------------------------------------------------------------------------
 # 2. Archive File Structure & Permissions (dpkg-deb -c)
 # ------------------------------------------------------------------------------
@@ -77,6 +93,20 @@ echo "${VIDEO_CONTENTS}" | grep -E "^-rw-r--r-- .* \./var/lib/mop/plugins/mop\.v
 echo "${VIDEO_CONTENTS}" | grep -E "^-rw-r--r-- .* \./var/lib/mop/plugins/mop\.video/.+/ui/index\.js$"
 echo "  ✓ mop-plugin-video file contents and permissions verified"
 
+# download plugin executable and assets
+DOWNLOAD_CONTENTS="$(dpkg-deb -c "${DOWNLOAD_DEB}")"
+echo "${DOWNLOAD_CONTENTS}" | grep -E "^-rwxr-xr-x .* \./var/lib/mop/plugins/mop\.download/.+/mop-plugin-download$"
+echo "${DOWNLOAD_CONTENTS}" | grep -E "^-rw-r--r-- .* \./var/lib/mop/plugins/mop\.download/.+/plugin\.toml$"
+echo "${DOWNLOAD_CONTENTS}" | grep -E "^-rw-r--r-- .* \./var/lib/mop/plugins/mop\.download/.+/ui/index\.js$"
+echo "  ✓ mop-plugin-download file contents and permissions verified"
+
+# torrent plugin executable and assets
+TORRENT_CONTENTS="$(dpkg-deb -c "${TORRENT_DEB}")"
+echo "${TORRENT_CONTENTS}" | grep -E "^-rwxr-xr-x .* \./var/lib/mop/plugins/mop\.torrent/.+/mop-plugin-torrent$"
+echo "${TORRENT_CONTENTS}" | grep -E "^-rw-r--r-- .* \./var/lib/mop/plugins/mop\.torrent/.+/plugin\.toml$"
+echo "${TORRENT_CONTENTS}" | grep -E "^-rw-r--r-- .* \./var/lib/mop/plugins/mop\.torrent/.+/ui/index\.js$"
+echo "  ✓ mop-plugin-torrent file contents and permissions verified"
+
 # ------------------------------------------------------------------------------
 # 3. Execution in Extracted Root
 # ------------------------------------------------------------------------------
@@ -93,10 +123,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Extract all 3 packages
+# Extract all 5 packages
 dpkg-deb -x "${MOP_DEB}" "${TMP_DIR}"
 dpkg-deb -x "${MANGA_DEB}" "${TMP_DIR}"
 dpkg-deb -x "${VIDEO_DEB}" "${TMP_DIR}"
+dpkg-deb -x "${DOWNLOAD_DEB}" "${TMP_DIR}"
+dpkg-deb -x "${TORRENT_DEB}" "${TMP_DIR}"
 
 MOP_BIN="${TMP_DIR}/usr/bin/mop"
 
@@ -193,9 +225,11 @@ echo "  Verifying installed plugins detected by supervisor..."
 PLUGINS_RESP="$(curl -s -f -b "${COOKIE_JAR}" "http://127.0.0.1:${TEST_PORT}/api/v1/plugins")"
 echo "${PLUGINS_RESP}" | grep -q "mop.manga"
 echo "${PLUGINS_RESP}" | grep -q "mop.video"
-echo "  ✓ mop.manga and mop.video detected in plugin list API"
+echo "${PLUGINS_RESP}" | grep -q "mop.download"
+echo "${PLUGINS_RESP}" | grep -q "mop.torrent"
+echo "  ✓ mop.manga, mop.video, mop.download, and mop.torrent detected in plugin list API"
 
-# 3.6 Verify plugin asset serving (manga and video UI)
+# 3.6 Verify plugin asset serving (manga, video, download, torrent UI)
 echo "  Verifying plugin assets served from packages..."
 MANGA_UI="$(curl -s -f -b "${COOKIE_JAR}" "http://127.0.0.1:${TEST_PORT}/api/v1/plugins/mop.manga/ui/index.js")"
 if [ -z "${MANGA_UI}" ]; then
@@ -210,6 +244,20 @@ if [ -z "${VIDEO_UI}" ]; then
     exit 1
 fi
 echo "  ✓ mop.video UI asset successfully served (${#VIDEO_UI} bytes)"
+
+DOWNLOAD_UI="$(curl -s -f -b "${COOKIE_JAR}" "http://127.0.0.1:${TEST_PORT}/api/v1/plugins/mop.download/ui/index.js")"
+if [ -z "${DOWNLOAD_UI}" ]; then
+    echo "Error: Failed to fetch mop.download ui/index.js" >&2
+    exit 1
+fi
+echo "  ✓ mop.download UI asset successfully served (${#DOWNLOAD_UI} bytes)"
+
+TORRENT_UI="$(curl -s -f -b "${COOKIE_JAR}" "http://127.0.0.1:${TEST_PORT}/api/v1/plugins/mop.torrent/ui/index.js")"
+if [ -z "${TORRENT_UI}" ]; then
+    echo "Error: Failed to fetch mop.torrent ui/index.js" >&2
+    exit 1
+fi
+echo "  ✓ mop.torrent UI asset successfully served (${#TORRENT_UI} bytes)"
 
 # 3.7 Verify embedded SPA index.html is served
 INDEX_HTML="$(curl -s -f "http://127.0.0.1:${TEST_PORT}/")"

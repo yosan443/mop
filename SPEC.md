@@ -648,7 +648,7 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
 
 - 対象: Ubuntu 24.04 LTS / Debian 12 以降、`x86_64` / `aarch64`
 - 配布: `.deb` を正式。tar.gz は開発用
-- パッケージ: `mop` (コア), `mop-plugin-manga` (任意)
+- パッケージ: `mop` (コア)、`mop-plugin-manga` / `mop-plugin-video` / `mop-plugin-download` / `mop-plugin-torrent` (任意)
 - postinst: ユーザー `mop` 作成、ディレクトリ作成、polkit ルール生成、`mop.service` 有効化
 - nginx 設定例を `deploy/nginx.conf.example` に同梱 (SSE 用に `proxy_buffering off` と `Upgrade` ヘッダが必須)
 
@@ -732,3 +732,141 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
 | M6 | 仕上げ | バックアップ/リストア、hardening、E2E 完備、ドキュメント |
 
 各マイルストーンは独立して動作確認可能な状態で完了させること。完了時にタグ `v0.1.0-m<N>` を打つ。
+
+## 22. mop v2 / M7: Operability
+
+2026-09-07 承認。以下は v1 の §1.1、§13.1 に対する限定的な拡張であり、
+§19 の分離・認可・データ保護の不変条件は維持する。
+
+### 22.1 初回自動承認
+
+- ホストの固定 trusted ID リストは `mop.manga`、`mop.video`、`mop.hello`、`mop.download`、`mop.torrent` のみ。
+- 各プラグインの初回 DB 登録時に既存の capability 承認処理で grant を保存し起動する。
+  起動時 scan と管理者による scan のどちらにも適用する。
+- manifest の自己申告だけを信用せず、配置 ID、重複、配置先・実行ファイルの所有者と
+  書換権限を検証する。本番は管理されたパッケージ配置、開発用直接実行は実行ユーザー
+  管理の配置とする。信頼リストをプラグインや UI から変更できない。
+- 再 scan、更新で再 grant しない。明示的／クラッシュ上限による disable を維持する。
+  ホスト再起動時は enabled のものだけを既存 grant で起動する。
+- third-party の承認モーダルは変更しない。自動承認主体・結果を監査に記録する。
+
+### 22.2 設定フォームと状態
+
+- `config.schema` の string、boolean、integer、パス文字列配列を、それぞれテキスト、
+  トグル、整数、行編集フォームとして表示する。nullable な任意文字列も扱う。
+- schema の説明・既定値・制約を表示し、未対応の既存キーを保存時に失わない。
+  Save はドラフトのみ、Diff は差分表示、Apply は検証と反映。失敗を成功表示しない。
+- 読取専用 `status` RPC を SDK に追加し、manga/video で実装する。
+  `watching`、実登録件数 `watched_dirs`、UTC RFC 3339 の `last_event_at` (未発生 null)、
+  成功した変換入力数 `files_processed`、`started_at`、任意の `error` を返す。
+  カウントはプロセス単位。skip、dry-run、失敗、未知ファイル移動を含めない。
+- カードは未対応・停止・取得失敗を区別する。状態取得は制限付き・短時間キャッシュとし、
+  状態変更の認可・Origin 検証・レート制限を緩和しない。
+
+### 22.3 新規インストールのパス
+
+- manga: `/var/lib/mop/manga/{incoming,output,unknown,work}`。
+- video: `/var/lib/mop/video/{incoming,output,work}`。
+- download: `/var/lib/mop/downloads`。
+- torrent: `/var/lib/mop/torrents/{output,state}`。
+- 専用ユーザーが必要なディレクトリにのみアクセスできるようインストーラーで準備する。
+  既存設定、入力、出力を移動／削除せず、既存データを再帰的 chown しない。
+
+### 22.4 CBZ 公開
+
+- MangaConfig に任意の `publish_dir` を追加する。未設定なら従来の output 保存を維持。
+- 全対象の変換完了後、相対レイアウトを保って公開する。同一 filesystem は hard link、
+  対応しない filesystem は公開先一時ファイルへの copy と整合性確認後に公開する。
+- 最終名で不完全な CBZ を見せない。公開先の既存ファイルを上書きしない。
+  全公開成功後のみ output 側の生成 CBZ を削除してよい。入力削除は既存の
+  `delete_original` が有効かつ公開成功時のみ。公開失敗、衝突、dry-run で削除しない。
+- publish と watch/output/unknown/work の包含・重複、symlink 脱出を拒否する。
+  複数ファイル全体の原子性は保証しないが、失敗時に唯一の完成コピーを消さない。
+- Komga のライブラリ指定とアクセス権設定は管理者が外部サービス側で行う。
+
+### 22.5 完了通知
+
+- 所有者検証を通過した既存ホスト登録ジョブの `job.finished` を通知対象にする。
+  watcher のローカル処理のジョブ化は M7 の対象外。
+- 通知先未設定は無通信。ホスト設定で HTTP(S) の endpoint と ntfy topic を指定する。
+  認証は秘密ファイル／環境変数参照。URL 内認証情報と redirect を拒否する。
+- 終端遷移と送信待ち登録を同一 transaction で処理し、重複イベントを二重登録しない。
+  非同期送信はタイムアウトと有限再試行付き。配送失敗でジョブ結果を変更しない。
+- ntfy JSON (`topic`、`title`、`message`) を POST。本文はジョブ ID・種別・状態等に限定し、
+  入力パス、ログ本文、エラー全文、秘密情報を含めない。ntfy の宛先はサーバールート。
+- HTTP の応答喪失による重複配送はあり得る。外部への exactly-once は保証しない。
+  送信待ち DB・監査・バックアップに平文の秘密情報を含めない。
+
+### 22.6 検証
+
+各要件に単体／統合テストを追加し、実 SPA の E2E とパッケージ検証を維持する。
+手動承認 E2E は非 trusted の fixture で継続し、自動承認をテスト時だけ無効にしない。
+完了には Rust fmt/clippy/test、Web typecheck/build、Playwright、deb/tarball smoke test、
+GitHub Actions の成功が必要。未実行や確認不能は成功と表現しない。
+
+---
+
+## 23. 追加プラグイン (`mop.download` / `mop.torrent`)
+
+v1.0.0 後の追加機能。§13・§19 のプラグイン分離、capability 承認、サーバー側認可、
+ログ非永続化、CLI サブプロセス禁止を維持する。
+
+### 23.1 mop.download (URL downloader)
+
+- ID `mop.download`、UI element `mop-plugin-download`。
+  専用ユーザー `mop-plugin-download` で動作する別プロセスプラグイン。
+- capabilities: `network = true`、`filesystem_write = ["/var/lib/mop/downloads"]`、
+  `jobs = ["download.url"]`。
+- 設定キー:
+  - `download_dir` (既定 `/var/lib/mop/downloads`)。canonical 化後に
+    `/var/lib/mop/downloads` 配下であることを検証し、symlink 脱出を拒否する。
+  - `overwrite` (既定 false)
+  - `max_file_size_mib` (既定 4096、1 以上)
+  - `allow_private_networks` (既定 false)
+  - `timeout_secs` (既定 600、1 以上)
+- ジョブ `download.url` の params は `{ url, filename? }`。ホストの job.submit を
+  経由するため operator+ 認可、Origin 検証、レート制限、監査、完了通知の対象になる。
+- URL 検証: http/https のみ。URL 内認証情報を拒否。リダイレクトは最大 10 回、
+  各ホップで scheme・認証情報・宛先を再検証する。`allow_private_networks` が false の
+  間は loopback / private 宛先を拒否し、link-local は設定に関わらず常に拒否する。
+- サイズ上限は Content-Length と実受信バイト数の両方で強制する。
+- 保存先ファイル名は Content-Disposition、URL パス末尾、`download-<ulid>` の順で決定し、
+  パス区切り・`..`・NUL・255 バイト超を拒否する。既存ファイルは `overwrite` が
+  false なら上書きせず失敗する。zip 等の自動展開は行わない。
+- 同一ディレクトリの `.part-<ulid>` にストリーミング書き込みし、成功時のみ atomic
+  rename する。失敗・キャンセル時は部分ファイルを完全削除する。
+- UI は URL・任意ファイル名の入力、進行状況/結果の表示、キャンセルを提供する。
+  viewer は閲覧のみ、operator+ のみ投入できる。
+
+### 23.2 mop.torrent (librqbit)
+
+- ID `mop.torrent`、UI element `mop-plugin-torrent`。
+  専用ユーザー `mop-plugin-torrent` で動作する別プロセスプラグイン。
+- `librqbit` をライブラリとして組み込み、外部の `rqbit` バイナリや CLI を起動しない。
+- capabilities: `network = true`、`filesystem_write = ["/var/lib/mop/torrents"]`。
+- 設定キー:
+  - `download_dir` (既定 `/var/lib/mop/torrents/output`)。canonical 化後に
+    `/var/lib/mop/torrents` 配下であることを検証する。
+  - `state_dir` (既定 `/var/lib/mop/torrents/state`)。同上。librqbit の永続化に使う。
+  - `listen_port` (既定 4240、0 は OS 割り当て)
+  - `enable_dht` (既定 true)
+  - `allow_private_networks` (既定 false。`torrent_url` 取得時の宛先制限)
+- カスタム RPC (host proxy の既定により operator+):
+  - `torrents.list` — id/hash, name, state, progress, downloaded_bytes, total_bytes,
+    download_bps, upload_bps, peers, error
+  - `torrents.add` — params は `{ magnet }` または `{ torrent_url }` のどちらか一方。
+    `torrent_url` は http/https のみ、認証情報拒否、サイズ上限 10 MiB、タイムアウト、
+    リダイレクト再検証、private 宛先制限 (link-local は常に拒否) を適用する。
+  - `torrents.pause` / `torrents.resume` / `torrents.remove` — `{ id }`。
+    `remove` は `delete_files` (既定 false)。true の場合は対象ファイルの全パスが
+    canonical 化後に `download_dir` 配下であることを検証し、外なら拒否する。
+- 再起動時は `state_dir` からセッションを復元する。`shutdown` で graceful に停止する。
+  Session 初期化に失敗してもプラグインプロセスは落ちず、`doctor` と RPC エラーで報告する。
+- UI は magnet / .torrent URL の追加、一覧の定期更新、進捗・速度・ピア数表示、
+  pause / resume / remove (削除は確認必須、ファイル削除は明示チェック) を提供する。
+
+### 23.3 パッケージング
+
+- `mop-plugin-download` / `mop-plugin-torrent` の `.deb` を生成し、tarball にも含める。
+- postinst / installer は専用ユーザーと既定ディレクトリを作成する。既存データの
+  移動・削除・再帰的 chown は行わない。

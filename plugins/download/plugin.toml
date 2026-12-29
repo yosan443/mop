@@ -1,0 +1,17 @@
+id = "mop.download"
+name = "URL Downloader"
+version = "1.0.0"
+api_version = "1"
+description = "Download files from HTTP/HTTPS URLs into a managed directory"
+
+[ui]
+entry = "ui/index.js"
+element = "mop-plugin-download"
+
+[backend]
+exec = "mop-plugin-download"
+
+[capabilities]
+jobs = ["download.url"]
+filesystem_write = ["/var/lib/mop/downloads"]
+network = true

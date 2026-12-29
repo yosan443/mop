@@ -1,30 +1,28 @@
-use std::env;
 use std::path::PathBuf;
 
 use mop_plugin_common::archive::ExtractLimits;
 pub use mop_plugin_common::paths::{lexiclean, normalize};
 use serde::{Deserialize, Serialize};
 
-fn home_dir() -> PathBuf {
-    env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
+const DEFAULT_WATCH_DIR: &str = "/var/lib/mop/manga/incoming";
+const DEFAULT_OUTPUT_DIR: &str = "/var/lib/mop/manga/output";
+const DEFAULT_UNKNOWN_DIR: &str = "/var/lib/mop/manga/unknown";
+const DEFAULT_WORK_DIR: &str = "/var/lib/mop/manga/work";
 
 fn default_watch_dir() -> PathBuf {
-    home_dir().join("manga")
+    PathBuf::from(DEFAULT_WATCH_DIR)
 }
 
 fn default_output_dir() -> PathBuf {
-    home_dir().join("manga-cbz")
+    PathBuf::from(DEFAULT_OUTPUT_DIR)
 }
 
 fn default_unknown_dir() -> PathBuf {
-    home_dir().join("manga-unknown")
+    PathBuf::from(DEFAULT_UNKNOWN_DIR)
 }
 
 fn default_work_dir() -> PathBuf {
-    home_dir().join(".cache").join("manga2cbz")
+    PathBuf::from(DEFAULT_WORK_DIR)
 }
 
 /// Resolved runtime configuration for mop-plugin-manga.
@@ -35,6 +33,8 @@ pub struct MangaConfig {
     pub output_dir: PathBuf,
     pub unknown_dir: PathBuf,
     pub work_dir: PathBuf,
+    #[serde(default)]
+    pub publish_dir: Option<PathBuf>,
     pub workers: usize,
     pub webp_quality: i32,
     pub lossless: bool,
@@ -63,6 +63,7 @@ impl Default for MangaConfig {
             output_dir: default_output_dir(),
             unknown_dir: default_unknown_dir(),
             work_dir: default_work_dir(),
+            publish_dir: None,
             workers: 2,
             webp_quality: 92,
             lossless: false,
@@ -151,6 +152,38 @@ impl MangaConfig {
             ));
         }
 
+        // publish_dir (when set) must not overlap or nest any other managed directory.
+        if let Some(publish) = &self.publish_dir {
+            let pub_norm = normalize(publish);
+            for w in &self.watch_dirs {
+                let w_norm = normalize(w);
+                if pub_norm.starts_with(&w_norm) || w_norm.starts_with(&pub_norm) {
+                    return Err(format!(
+                        "publish_dir ({}) must not overlap watch dir ({})",
+                        pub_norm.display(),
+                        w_norm.display()
+                    ));
+                }
+            }
+            for out in [&self.output_dir, &self.unknown_dir, &self.work_dir] {
+                let out_norm = normalize(out);
+                if pub_norm.starts_with(&out_norm) {
+                    return Err(format!(
+                        "publish_dir ({}) is inside directory ({}); refusing to avoid a reprocessing loop",
+                        pub_norm.display(),
+                        out_norm.display()
+                    ));
+                }
+                if out_norm.starts_with(&pub_norm) {
+                    return Err(format!(
+                        "directory ({}) is inside publish_dir ({}); refusing to avoid a reprocessing loop",
+                        out_norm.display(),
+                        pub_norm.display()
+                    ));
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -163,25 +196,44 @@ impl MangaConfig {
             "properties": {
                 "watch_dirs": {
                     "type": "array",
-                    "items": { "type": "string" },
+                    "items": { "type": "string", "format": "path" },
+                    "default": [DEFAULT_WATCH_DIR],
+                    "title": "Watch directories",
                     "description": "Directories monitored for incoming manga archives"
                 },
                 "output_dir": {
                     "type": "string",
+                    "format": "path",
+                    "default": DEFAULT_OUTPUT_DIR,
+                    "title": "Output directory",
                     "description": "Destination directory for converted CBZ archives"
                 },
                 "unknown_dir": {
                     "type": "string",
+                    "format": "path",
+                    "default": DEFAULT_UNKNOWN_DIR,
+                    "title": "Unknown directory",
                     "description": "Destination directory for unrecognized files"
                 },
                 "work_dir": {
                     "type": "string",
+                    "format": "path",
+                    "default": DEFAULT_WORK_DIR,
+                    "title": "Work directory",
                     "description": "Temporary extraction and staging directory"
+                },
+                "publish_dir": {
+                    "type": ["string", "null"],
+                    "format": "path",
+                    "default": null,
+                    "title": "Publish directory",
+                    "description": "Optional destination for completed CBZ archives (e.g. a Komga library). When unset, completed archives stay in output_dir"
                 },
                 "workers": {
                     "type": "integer",
                     "minimum": 1,
                     "default": 2,
+                    "title": "Workers",
                     "description": "Number of concurrent conversion threads"
                 },
                 "webp_quality": {
@@ -189,47 +241,114 @@ impl MangaConfig {
                     "minimum": 1,
                     "maximum": 100,
                     "default": 92,
+                    "title": "WebP quality",
                     "description": "Lossy WebP compression quality (1-100)"
                 },
                 "lossless": {
                     "type": "boolean",
                     "default": false,
+                    "title": "Lossless",
                     "description": "Encode images using lossless WebP compression"
                 },
                 "images_only": {
                     "type": "boolean",
                     "default": false,
+                    "title": "Images only",
                     "description": "Drop non-image files from output CBZ"
                 },
                 "keep_non_images": {
                     "type": "boolean",
                     "default": true,
+                    "title": "Keep non-image files",
                     "description": "Keep non-image files inside the output CBZ"
+                },
+                "remove_macos_metadata": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Remove macOS metadata",
+                    "description": "Ignore __MACOSX metadata files when classifying archives"
                 },
                 "delete_original": {
                     "type": "boolean",
                     "default": false,
+                    "title": "Delete original",
                     "description": "Delete source archive after successful conversion"
+                },
+                "dry_run": {
+                    "type": "boolean",
+                    "default": false,
+                    "title": "Dry run",
+                    "description": "Validate archives without writing output"
                 },
                 "manga_image_threshold": {
                     "type": "integer",
                     "default": 5,
-                    "description": "Minimum image count to classify archive as manga"
+                    "title": "Manga image threshold",
+                    "description": "Minimum image count to classify an archive as manga"
                 },
                 "overwrite": {
                     "type": "boolean",
                     "default": false,
+                    "title": "Overwrite",
                     "description": "Overwrite destination CBZ if it already exists"
                 },
-                "scan_on_start": {
+                "series_subdir": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Scan watch_dirs on startup for existing files"
+                    "title": "Series subdirectory",
+                    "description": "Place each series under its own subdirectory in the output"
+                },
+                "split_volumes": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Split volumes",
+                    "description": "Split multi-volume archives into separate CBZ files"
+                },
+                "dedupe_volumes": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Deduplicate volumes",
+                    "description": "Skip volumes that already exist in the output"
+                },
+                "max_nested_extract_depth": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 3,
+                    "title": "Max nested extract depth",
+                    "description": "Maximum depth for nested archive extraction"
+                },
+                "max_input_size_gib": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 20,
+                    "title": "Max input size (GiB)",
+                    "description": "Reject input archives larger than this many GiB"
+                },
+                "max_extracted_size_gib": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 100,
+                    "title": "Max extracted size (GiB)",
+                    "description": "Refuse extraction when the decompressed size would exceed this many GiB"
+                },
+                "max_file_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 100000,
+                    "title": "Max file count",
+                    "description": "Refuse extraction when the archive contains more than this many entries"
                 },
                 "reject_symlinks": {
                     "type": "boolean",
                     "default": true,
+                    "title": "Reject symlinks",
                     "description": "Reject archives containing symbolic links"
+                },
+                "scan_on_start": {
+                    "type": "boolean",
+                    "default": true,
+                    "title": "Scan on start",
+                    "description": "Scan watch_dirs on startup for existing files"
                 }
             }
         })
@@ -240,19 +359,189 @@ impl MangaConfig {
 mod tests {
     use super::*;
 
+    fn layout_cfg(watch: &str, output: &str, unknown: &str, work: &str) -> MangaConfig {
+        MangaConfig {
+            watch_dirs: vec![PathBuf::from(watch)],
+            output_dir: PathBuf::from(output),
+            unknown_dir: PathBuf::from(unknown),
+            work_dir: PathBuf::from(work),
+            ..MangaConfig::default()
+        }
+    }
+
     #[test]
     fn test_validate_layout_overlap_rejection() {
-        let mut cfg = MangaConfig::default();
-        cfg.watch_dirs = vec![PathBuf::from("/srv/manga")];
-        cfg.output_dir = PathBuf::from("/srv/manga/cbz"); // nested inside watch!
-        assert!(cfg.validate_layout().is_err());
+        // output nested inside watch is rejected
+        assert!(
+            layout_cfg("/srv/manga", "/srv/manga/cbz", "/srv/unknown", "/srv/work")
+                .validate_layout()
+                .is_err()
+        );
+        // watch nested inside output is rejected
+        assert!(layout_cfg(
+            "/srv/manga/incoming",
+            "/srv/manga",
+            "/srv/unknown",
+            "/srv/work"
+        )
+        .validate_layout()
+        .is_err());
+        // disjoint siblings are valid
+        assert!(layout_cfg(
+            "/srv/manga/incoming",
+            "/srv/manga/cbz",
+            "/srv/manga/unknown",
+            "/srv/manga/work"
+        )
+        .validate_layout()
+        .is_ok());
+    }
 
-        cfg.watch_dirs = vec![PathBuf::from("/srv/manga/incoming")];
-        cfg.output_dir = PathBuf::from("/srv/manga"); // watch nested inside output!
-        assert!(cfg.validate_layout().is_err());
+    #[test]
+    fn test_publish_dir_overlap_rejection() {
+        // publish_dir unset is always valid
+        assert!(layout_cfg(
+            "/srv/manga/incoming",
+            "/srv/manga/output",
+            "/srv/manga/unknown",
+            "/srv/manga/work"
+        )
+        .validate_layout()
+        .is_ok());
 
-        cfg.watch_dirs = vec![PathBuf::from("/srv/manga/incoming")];
-        cfg.output_dir = PathBuf::from("/srv/manga/cbz"); // disjoint siblings
+        // disjoint sibling publish dir is valid
+        let mut cfg = layout_cfg(
+            "/srv/manga/incoming",
+            "/srv/manga/output",
+            "/srv/manga/unknown",
+            "/srv/manga/work",
+        );
+        cfg.publish_dir = Some(PathBuf::from("/srv/manga/published"));
         assert!(cfg.validate_layout().is_ok());
+
+        // publish nested inside a watch dir
+        cfg.publish_dir = Some(PathBuf::from("/srv/manga/incoming/published"));
+        assert!(cfg.validate_layout().is_err());
+
+        // watch dir nested inside publish dir
+        cfg.publish_dir = Some(PathBuf::from("/srv/manga"));
+        assert!(cfg.validate_layout().is_err());
+
+        // publish nested inside output/work/unknown
+        cfg.publish_dir = Some(PathBuf::from("/srv/manga/output/published"));
+        assert!(cfg.validate_layout().is_err());
+        cfg.publish_dir = Some(PathBuf::from("/srv/manga/work/published"));
+        assert!(cfg.validate_layout().is_err());
+        cfg.publish_dir = Some(PathBuf::from("/srv/manga/unknown/published"));
+        assert!(cfg.validate_layout().is_err());
+    }
+
+    #[test]
+    fn test_defaults_are_home_independent_and_schema_consistent() {
+        let previous_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", "/tmp/mop-test-home-should-not-appear");
+        let cfg = MangaConfig::default();
+        if let Some(home) = previous_home {
+            std::env::set_var("HOME", home);
+        } else {
+            std::env::remove_var("HOME");
+        }
+
+        assert_eq!(
+            cfg.watch_dirs,
+            vec![PathBuf::from("/var/lib/mop/manga/incoming")]
+        );
+        assert_eq!(cfg.output_dir, PathBuf::from("/var/lib/mop/manga/output"));
+        assert_eq!(cfg.unknown_dir, PathBuf::from("/var/lib/mop/manga/unknown"));
+        assert_eq!(cfg.work_dir, PathBuf::from("/var/lib/mop/manga/work"));
+        assert_eq!(cfg.publish_dir, None);
+
+        for path in [&cfg.output_dir, &cfg.unknown_dir, &cfg.work_dir] {
+            assert!(
+                !path
+                    .to_string_lossy()
+                    .contains("/tmp/mop-test-home-should-not-appear"),
+                "default path must not depend on HOME: {}",
+                path.display()
+            );
+        }
+        assert!(cfg.validate_layout().is_ok());
+    }
+
+    #[test]
+    fn test_schema_covers_all_config_fields_and_publish_dir_nullable() {
+        let cfg = MangaConfig::default();
+        let cfg_value = serde_json::to_value(&cfg).unwrap();
+        let schema = MangaConfig::json_schema();
+        let props = schema.get("properties").unwrap().as_object().unwrap();
+
+        for key in cfg_value.as_object().unwrap().keys() {
+            assert!(
+                props.contains_key(key),
+                "schema must describe every config field, missing: {key}"
+            );
+        }
+
+        let publish = props.get("publish_dir").unwrap();
+        assert_eq!(
+            publish.get("type").unwrap(),
+            &serde_json::json!(["string", "null"])
+        );
+        assert!(publish.get("default").unwrap().is_null());
+        assert!(publish.get("title").is_some());
+        assert!(publish.get("description").is_some());
+
+        let watch = props.get("watch_dirs").unwrap();
+        assert_eq!(watch["items"]["format"], "path");
+        assert_eq!(watch["items"]["type"], "string");
+        for key in ["output_dir", "unknown_dir", "work_dir"] {
+            assert_eq!(props[key]["format"], "path");
+            assert!(props[key].get("title").is_some(), "{key} missing title");
+            assert!(
+                props[key].get("description").is_some(),
+                "{key} missing description"
+            );
+        }
+        // numeric/boolean entries carry defaults for the form
+        assert_eq!(props["workers"]["default"], 2);
+        assert_eq!(props["split_volumes"]["default"], true);
+    }
+
+    #[test]
+    fn test_deserialization_preserves_explicit_settings() {
+        let input = serde_json::json!({
+            "watch_dirs": ["/custom/incoming"],
+            "output_dir": "/custom/out",
+            "workers": 4,
+            "publish_dir": "/custom/pub",
+            "split_volumes": false,
+            "manga_image_threshold": 9,
+        });
+        let cfg: MangaConfig = serde_json::from_value(input).unwrap();
+
+        assert_eq!(cfg.watch_dirs, vec![PathBuf::from("/custom/incoming")]);
+        assert_eq!(cfg.output_dir, PathBuf::from("/custom/out"));
+        assert_eq!(cfg.publish_dir, Some(PathBuf::from("/custom/pub")));
+        assert_eq!(cfg.workers, 4);
+        assert!(!cfg.split_volumes);
+        assert_eq!(cfg.manga_image_threshold, 9);
+
+        // untouched fields fall back to system defaults
+        assert_eq!(cfg.unknown_dir, PathBuf::from("/var/lib/mop/manga/unknown"));
+        assert_eq!(cfg.work_dir, PathBuf::from("/var/lib/mop/manga/work"));
+        assert!(cfg.scan_on_start);
+        assert_eq!(cfg.max_input_size_gib, 20);
+    }
+
+    #[test]
+    fn test_publish_dir_defaults_to_none_when_omitted() {
+        let input = serde_json::json!({
+            "watch_dirs": ["/w"],
+            "output_dir": "/o",
+            "unknown_dir": "/u",
+            "work_dir": "/t"
+        });
+        let cfg: MangaConfig = serde_json::from_value(input).unwrap();
+        assert_eq!(cfg.publish_dir, None);
     }
 }

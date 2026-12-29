@@ -53,8 +53,16 @@ fn delete_original(input: &Path, cfg: &MangaConfig, res: &ConvertResult) {
     if !cfg.delete_original {
         return;
     }
-    let processed = matches!(res.status, "success")
-        || (res.status == "skipped" && res.reason == Some(Reason::OutputExists));
+    let publish_enabled = cfg.publish_dir.is_some();
+    let processed = if publish_enabled {
+        // With publication the source may only be deleted after the completed
+        // CBZ is actually visible in the publish area (convert_one reports
+        // success only then). A collision/skip must never delete the source.
+        matches!(res.status, "success")
+    } else {
+        matches!(res.status, "success")
+            || (res.status == "skipped" && res.reason == Some(Reason::OutputExists))
+    };
     if !processed {
         return;
     }
@@ -123,6 +131,39 @@ mod tests {
     use std::io::Write;
     use tempfile::tempdir;
 
+    fn convert_result(status: &'static str, reason: Option<Reason>) -> ConvertResult {
+        ConvertResult {
+            status,
+            reason,
+            output: None,
+            outputs: Vec::new(),
+            pages: None,
+            videos: None,
+            error: None,
+        }
+    }
+
+    fn manga_cfg(publish_dir: Option<std::path::PathBuf>) -> MangaConfig {
+        MangaConfig {
+            delete_original: true,
+            watch_dirs: vec!["/nonexistent/watch".into()],
+            output_dir: "/nonexistent/output".into(),
+            unknown_dir: "/nonexistent/unknown".into(),
+            work_dir: "/nonexistent/work".into(),
+            publish_dir,
+            ..MangaConfig::default()
+        }
+    }
+
+    fn create_input(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+        let path = dir.join(name);
+        {
+            let mut f = File::create(&path).unwrap();
+            writeln!(f, "fake archive data").unwrap();
+        }
+        path
+    }
+
     #[test]
     fn test_video_skipped_and_never_deleted() {
         let dir = tempdir().unwrap();
@@ -133,8 +174,11 @@ mod tests {
         }
         assert!(video_path.exists());
 
-        let mut cfg = MangaConfig::default();
-        cfg.delete_original = true; // explicitly enabled!
+        let cfg = MangaConfig {
+            delete_original: true, // explicitly enabled!
+            publish_dir: None,
+            ..MangaConfig::default()
+        };
 
         let opts = ConvertOptions {
             password: None,
@@ -151,5 +195,59 @@ mod tests {
             video_path.exists(),
             "Original video file must not be deleted even when delete_original is true"
         );
+    }
+
+    #[test]
+    fn test_without_publish_success_and_output_exists_skip_delete_original() {
+        let dir = tempdir().unwrap();
+        // Without publication, a successful conversion deletes the original...
+        let ok_input = create_input(dir.path(), "ok.zip");
+        delete_original(
+            &ok_input,
+            &manga_cfg(None),
+            &convert_result("success", None),
+        );
+        assert!(!ok_input.exists());
+
+        // ...and an output-exists skip is treated as processed (legacy behavior).
+        let skip_input = create_input(dir.path(), "skip.zip");
+        delete_original(
+            &skip_input,
+            &manga_cfg(None),
+            &convert_result("skipped", Some(Reason::OutputExists)),
+        );
+        assert!(!skip_input.exists());
+    }
+
+    #[test]
+    fn test_with_publish_output_exists_skip_never_deletes_original() {
+        let dir = tempdir().unwrap();
+        let cfg = manga_cfg(Some("/nonexistent/published".into()));
+
+        // Publication conflict / output-exists skip: source must be retained.
+        let conflict = create_input(dir.path(), "conflict.zip");
+        delete_original(
+            &conflict,
+            &cfg,
+            &convert_result("skipped", Some(Reason::OutputExists)),
+        );
+        assert!(
+            conflict.exists(),
+            "source must survive a publication conflict"
+        );
+
+        // Failed conversions never delete.
+        let failed = create_input(dir.path(), "failed.zip");
+        delete_original(
+            &failed,
+            &cfg,
+            &convert_result("failed", Some(Reason::ConvertError)),
+        );
+        assert!(failed.exists());
+
+        // Only a full publish success deletes the source.
+        let ok = create_input(dir.path(), "ok.zip");
+        delete_original(&ok, &cfg, &convert_result("success", None));
+        assert!(!ok.exists());
     }
 }

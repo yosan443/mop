@@ -3,8 +3,9 @@ use crate::rpc::UnixRpcClient;
 use chrono::Utc;
 use mop_core::error::AppError;
 use mop_core::models::plugin::{PluginRecord, PluginState};
+use mop_core::models::AuditResult;
 use mop_db::repos::{PluginPermissionsRepo, PluginRepo, PluginSettingsRepo};
-use mop_jobs::JobService;
+use mop_jobs::{AuditLogger, AuditParams, JobService};
 use mop_plugin_sdk::*;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,45 @@ use tracing::{error, info, warn};
 
 pub const DEFAULT_CRASH_LIMIT: usize = 5;
 pub const DEFAULT_CRASH_WINDOW: Duration = Duration::from_secs(300);
+
+/// Host-trusted first-party plugin IDs. Auto-approval is limited to the first
+/// DB registration of these IDs from a confined, non-writable install tree.
+/// This list is intentionally NOT configurable: distribution origin is never
+/// proven by the manifest alone, so trust must stay a host-side constant.
+pub const HOST_TRUSTED_PLUGIN_IDS: [&str; 5] = [
+    "mop.manga",
+    "mop.video",
+    "mop.hello",
+    "mop.download",
+    "mop.torrent",
+];
+
+/// Per-plugin status RPC timeout. Status reads must never block the plugin
+/// list endpoint for long.
+const STATUS_RPC_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Short TTL so UI polling does not hammer every running plugin.
+const STATUS_CACHE_TTL: Duration = Duration::from_secs(2);
+/// Bounds the number of simultaneous status RPCs across requests/plugins.
+const STATUS_MAX_CONCURRENCY: usize = 4;
+
+/// Aggregated runtime view of one plugin for the GET /plugins response.
+///
+/// `status` holds the SDK `PluginStatus` payload returned by the plugin's
+/// read-only `status` RPC. When the plugin is running but does not implement
+/// the RPC (`unsupported`) or no live status can be obtained (`unavailable`),
+/// `status` is `None` and `error` explains why in a stable, distinguishable
+/// form.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RuntimeStatusProbe {
+    pub status: Option<PluginStatus>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone)]
+struct CachedRuntimeStatus {
+    fetched_at: Instant,
+    probe: RuntimeStatusProbe,
+}
 
 struct RunningPluginProcess {
     child: Option<Child>,
@@ -46,6 +86,14 @@ pub struct PluginSupervisor {
     crash_limit: usize,
     crash_window: Duration,
     use_systemd_transient: bool,
+    /// Serializes plugin directory scans so concurrent boot/refresh scans can
+    /// never double-register, double-approve or double-start a plugin.
+    scan_lock: Arc<Mutex<()>>,
+    /// Short-TTL cache of per-plugin `status` RPC probes.
+    status_cache: Arc<RwLock<HashMap<String, CachedRuntimeStatus>>>,
+    /// Bounds concurrent status RPCs so list aggregation cannot fan out
+    /// unbounded load against running plugins.
+    status_attempt_limit: Arc<tokio::sync::Semaphore>,
 }
 
 impl PluginSupervisor {
@@ -79,6 +127,9 @@ impl PluginSupervisor {
             crash_limit: DEFAULT_CRASH_LIMIT,
             crash_window: DEFAULT_CRASH_WINDOW,
             use_systemd_transient: false, // Default to direct execution for dev/tests, can be enabled on Linux
+            scan_lock: Arc::new(Mutex::new(())),
+            status_cache: Arc::new(RwLock::new(HashMap::new())),
+            status_attempt_limit: Arc::new(tokio::sync::Semaphore::new(STATUS_MAX_CONCURRENCY)),
         }
     }
 
@@ -144,8 +195,20 @@ impl PluginSupervisor {
         Ok(())
     }
 
-    /// Scan plugins directory, validate manifests, and upsert records into DB
+    /// Scan plugins directory, validate manifests, and upsert records into DB.
+    ///
+    /// Scans are serialized (boot scan vs. admin refresh). The first-ever DB
+    /// registration of a host-trusted first-party plugin from a confined,
+    /// non-writable install tree is auto-approved and auto-started. Existing
+    /// records are never re-approved or re-granted: explicit disables stay
+    /// disabled and previously enabled plugins simply resume with their
+    /// existing grants after a daemon restart. Upgrades never regrant.
     pub async fn scan_and_register_plugins(&self) -> Result<Vec<PluginRecord>, AppError> {
+        let _guard = self.scan_lock.lock().await;
+        self.scan_and_register_plugins_locked().await
+    }
+
+    async fn scan_and_register_plugins_locked(&self) -> Result<Vec<PluginRecord>, AppError> {
         if !self.plugins_dir.exists() {
             info!(
                 "Plugins directory {} does not exist, creating it",
@@ -155,7 +218,12 @@ impl PluginSupervisor {
             return Ok(Vec::new());
         }
 
-        let mut discovered = Vec::new();
+        struct Candidate {
+            manifest: PluginManifest,
+            base_dir: PathBuf,
+        }
+
+        let mut candidates: Vec<Candidate> = Vec::new();
         let read_dir = std::fs::read_dir(&self.plugins_dir).map_err(|e| {
             AppError::Plugin(format!(
                 "Failed to read plugins dir {}: {e}",
@@ -168,29 +236,39 @@ impl PluginSupervisor {
             if !path.is_dir() {
                 continue;
             }
+            let dir_name = entry.file_name().to_string_lossy().into_owned();
 
-            // Path could be /plugins/<id>/<version>/plugin.toml or /plugins/<id>/plugin.toml
-            let manifest_path = if path.join("plugin.toml").exists() {
-                path.join("plugin.toml")
-            } else {
-                // Check if there is a version subdirectory
-                let mut found = None;
-                if let Ok(sub_entries) = std::fs::read_dir(&path) {
-                    for sub in sub_entries.flatten() {
-                        let sub_p = sub.path();
-                        if sub_p.is_dir() && sub_p.join("plugin.toml").exists() {
-                            found = Some(sub_p.join("plugin.toml"));
-                            break;
-                        }
+            // Path may be <plugins>/<id>/plugin.toml (flat) or
+            // <plugins>/<id>/<version>/plugin.toml (versioned). A directory
+            // containing more than one plugin.toml (e.g. several version
+            // subdirectories) is ambiguous and never auto-approved/started.
+            let mut found: Vec<PathBuf> = Vec::new(); // manifest paths
+            let direct = path.join("plugin.toml");
+            if direct.is_file() {
+                found.push(direct);
+            }
+            if let Ok(sub_entries) = std::fs::read_dir(&path) {
+                for sub in sub_entries.flatten() {
+                    let sub_p = sub.path();
+                    if sub_p.is_dir() && sub_p.join("plugin.toml").is_file() {
+                        found.push(sub_p.join("plugin.toml"));
                     }
                 }
-                match found {
-                    Some(p) => p,
-                    None => continue,
-                }
-            };
+            }
 
-            let content = match std::fs::read_to_string(&manifest_path) {
+            if found.is_empty() {
+                continue;
+            }
+            if found.len() > 1 {
+                warn!(
+                    "Ambiguous plugin layout in {}: multiple plugin.toml candidates found; skipping",
+                    path.display()
+                );
+                continue;
+            }
+
+            let manifest_path = &found[0];
+            let content = match std::fs::read_to_string(manifest_path) {
                 Ok(c) => c,
                 Err(e) => {
                     warn!(
@@ -212,54 +290,177 @@ impl PluginSupervisor {
                 }
             };
 
-            let manifest_json = serde_json::to_string(&manifest).unwrap_or_default();
-            let existing = self.plugin_repo.find_by_id(&manifest.id).await?;
+            // Require the on-disk directory name to equal the manifest ID so a
+            // plugin cannot masquerade under another plugin's directory.
+            if manifest.id != dir_name {
+                warn!(
+                    "Plugin directory name '{}' does not match manifest id '{}'; skipping",
+                    dir_name, manifest.id
+                );
+                continue;
+            }
 
-            let record = if let Some(mut rec) = existing {
-                rec.name = manifest.name.clone();
-                rec.version = manifest.version.clone();
-                rec.manifest_json = manifest_json;
-                self.plugin_repo.upsert_plugin(&rec).await?;
-                rec
-            } else {
-                let rec = PluginRecord {
-                    id: manifest.id.clone(),
-                    name: manifest.name.clone(),
-                    version: manifest.version.clone(),
-                    enabled: false,
-                    state: PluginState::Installed,
-                    manifest_json,
-                    installed_at: Utc::now(),
-                    enabled_at: None,
-                };
-                self.plugin_repo.upsert_plugin(&rec).await?;
-                rec
-            };
+            let base_dir = manifest_path.parent().unwrap_or(&path).to_path_buf();
+            candidates.push(Candidate { manifest, base_dir });
+        }
 
-            discovered.push(record);
+        candidates.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+
+        let root_owner = self.plugins_root_owner();
+
+        let mut discovered = Vec::new();
+        // Duplicate IDs across directories are rejected outright: with a
+        // matching dir name they would be the same directory, so any repeated
+        // ID means an inconsistent/spoofed install tree. Candidates are sorted
+        // by ID, so duplicates are adjacent.
+        for (idx, cand) in candidates.iter().enumerate() {
+            let plugin_id = &cand.manifest.id;
+            let is_duplicate = candidates
+                .get(idx + 1)
+                .is_some_and(|next| next.manifest.id == *plugin_id);
+            if is_duplicate {
+                warn!("Duplicate plugin id '{plugin_id}' found in multiple directories; skipping");
+                continue;
+            }
+
+            let trusted = Self::is_host_trusted(plugin_id);
+            // Auto-approval trust applies only when the ID is host-trusted AND
+            // the tree passes provenance validation. Dev/test trees owned by
+            // the current user (not world/group writable) are the documented
+            // exception; they do not relax the production root rules.
+            let provenance_ok = root_owner.is_some_and(|owner| {
+                self.plugin_dir_provenance_ok(&cand.base_dir, &cand.manifest, owner)
+            });
+
+            if trusted && !provenance_ok {
+                warn!(
+                    "Refusing to auto-approve first-party plugin '{plugin_id}' from untrusted install tree {}",
+                    cand.base_dir.display()
+                );
+                self.log_auto_approval_audit(
+                    plugin_id,
+                    &cand.manifest,
+                    AuditResult::Denied,
+                    "untrusted_install_tree",
+                )
+                .await;
+                if let Some(existing) = self.plugin_repo.find_by_id(plugin_id).await? {
+                    // Never adopt a manifest or start a process from a tree
+                    // that lost its provenance; surface the plugin as degraded.
+                    if existing.enabled {
+                        let _ = self
+                            .plugin_repo
+                            .update_state(plugin_id, PluginState::Degraded)
+                            .await;
+                    }
+                    discovered.push(existing);
+                }
+                continue;
+            }
+
+            let manifest_json = serde_json::to_string(&cand.manifest).unwrap_or_default();
+            let existing = self.plugin_repo.find_by_id(plugin_id).await?;
+
+            match existing {
+                None => {
+                    if trusted {
+                        // First-ever registration of a trusted first-party
+                        // plugin: auto-approve with the existing grant path.
+                        match self
+                            .auto_approve_first_registration(plugin_id.clone(), &cand.manifest)
+                            .await
+                        {
+                            Ok(record) => {
+                                self.log_auto_approval_audit(
+                                    plugin_id,
+                                    &cand.manifest,
+                                    AuditResult::Success,
+                                    "auto_approved",
+                                )
+                                .await;
+                                discovered.push(record);
+                            }
+                            Err(e) => {
+                                error!("Auto-approval failed for plugin '{plugin_id}': {e}");
+                                self.log_auto_approval_audit(
+                                    plugin_id,
+                                    &cand.manifest,
+                                    AuditResult::Denied,
+                                    "start_failed",
+                                )
+                                .await;
+                                let _ = self
+                                    .plugin_repo
+                                    .update_state(plugin_id, PluginState::Degraded)
+                                    .await;
+                                if let Some(rec) = self.plugin_repo.find_by_id(plugin_id).await? {
+                                    discovered.push(rec);
+                                }
+                            }
+                        }
+                    } else {
+                        let rec = PluginRecord {
+                            id: plugin_id.clone(),
+                            name: cand.manifest.name.clone(),
+                            version: cand.manifest.version.clone(),
+                            enabled: false,
+                            state: PluginState::Installed,
+                            manifest_json,
+                            installed_at: Utc::now(),
+                            enabled_at: None,
+                        };
+                        self.plugin_repo.upsert_plugin(&rec).await?;
+                        discovered.push(rec);
+                    }
+                }
+                Some(mut rec) => {
+                    // Existing record: adopt manifest metadata but never touch
+                    // enabled/state/grants (upgrades never regrant).
+                    rec.name = cand.manifest.name.clone();
+                    rec.version = cand.manifest.version.clone();
+                    rec.manifest_json = manifest_json;
+                    self.plugin_repo.upsert_plugin(&rec).await?;
+
+                    if rec.enabled
+                        && cand.manifest.backend.is_some()
+                        && !self.is_process_live(plugin_id).await
+                    {
+                        info!("Resuming enabled plugin '{plugin_id}' (existing grants preserved)");
+                        if let Err(e) = self.start_plugin_process(plugin_id, &cand.manifest).await {
+                            error!("Failed to resume plugin '{plugin_id}': {e}");
+                            let _ = self
+                                .plugin_repo
+                                .update_state(plugin_id, PluginState::Degraded)
+                                .await;
+                        }
+                    } else if rec.enabled && !self.is_process_live(plugin_id).await {
+                        // Enabled but no backend process (e.g. state left as
+                        // Running by an earlier daemon session): normalize.
+                        let _ = self
+                            .plugin_repo
+                            .update_state(plugin_id, PluginState::Enabled)
+                            .await;
+                    }
+
+                    let final_rec = self.plugin_repo.find_by_id(plugin_id).await?.unwrap_or(rec);
+                    discovered.push(final_rec);
+                }
+            }
         }
 
         Ok(discovered)
     }
 
-    /// Enable a plugin with granted capabilities and start its backend process
-    pub async fn enable_plugin(
+    /// Grant the capabilities declared by a manifest. Used both by the manual
+    /// enable flow (after revoke_all) and by first-registration auto-approval
+    /// (brand-new record, nothing to revoke). Existing records are never
+    /// re-granted by the host.
+    async fn grant_manifest_capabilities(
         &self,
         plugin_id: &str,
+        manifest: &PluginManifest,
         granted_by: &str,
-    ) -> Result<PluginRecord, AppError> {
-        let record = self
-            .plugin_repo
-            .find_by_id(plugin_id)
-            .await?
-            .ok_or_else(|| AppError::NotFound(format!("Plugin {plugin_id} not found")))?;
-
-        let manifest: PluginManifest = serde_json::from_str(&record.manifest_json)
-            .map_err(|e| AppError::Plugin(format!("Failed to deserialize manifest: {e}")))?;
-
-        // Revoke existing permissions and grant declared capabilities
-        self.permissions_repo.revoke_all(plugin_id).await?;
-
+    ) -> Result<(), AppError> {
         for fs_read in &manifest.capabilities.filesystem_read {
             self.permissions_repo
                 .grant_permission(plugin_id, "filesystem_read", fs_read, granted_by)
@@ -290,6 +491,217 @@ impl PluginSupervisor {
                 .grant_permission(plugin_id, "network", "true", granted_by)
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Register + grant + enable + start for a first-ever host-trusted plugin.
+    async fn auto_approve_first_registration(
+        &self,
+        plugin_id: String,
+        manifest: &PluginManifest,
+    ) -> Result<PluginRecord, AppError> {
+        let rec = PluginRecord {
+            id: plugin_id.clone(),
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            enabled: false,
+            state: PluginState::Installed,
+            manifest_json: serde_json::to_string(manifest).unwrap_or_default(),
+            installed_at: Utc::now(),
+            enabled_at: None,
+        };
+        self.plugin_repo.upsert_plugin(&rec).await?;
+
+        // Brand-new record: grant declared capabilities without revoking
+        // anything (there is nothing to replace yet).
+        self.grant_manifest_capabilities(&plugin_id, manifest, "host")
+            .await?;
+        self.plugin_repo.set_enabled(&plugin_id, true).await?;
+
+        if manifest.backend.is_some() {
+            if let Err(e) = self.start_plugin_process(&plugin_id, manifest).await {
+                error!("Failed to start process for plugin {plugin_id}: {e}");
+                let _ = self
+                    .plugin_repo
+                    .update_state(&plugin_id, PluginState::Degraded)
+                    .await;
+                return Err(e);
+            }
+        } else {
+            self.plugin_repo
+                .update_state(&plugin_id, PluginState::Enabled)
+                .await?;
+        }
+
+        Ok(self.plugin_repo.find_by_id(&plugin_id).await?.unwrap())
+    }
+
+    /// Whether a plugin ID is host-trusted. Deliberately not configurable.
+    pub fn is_host_trusted(plugin_id: &str) -> bool {
+        HOST_TRUSTED_PLUGIN_IDS.contains(&plugin_id)
+    }
+
+    async fn log_auto_approval_audit(
+        &self,
+        plugin_id: &str,
+        manifest: &PluginManifest,
+        result: AuditResult,
+        reason: &str,
+    ) {
+        let pool = self.plugin_repo.pool().clone();
+        let detail = serde_json::json!({
+            "id": plugin_id,
+            "version": manifest.version,
+            "reason": reason,
+        })
+        .to_string();
+        let _ = AuditLogger::log(
+            &pool,
+            AuditParams {
+                user_id: None,
+                username: Some("host"),
+                action: "plugin.auto_approve",
+                resource_kind: Some("plugin"),
+                resource_id: Some(plugin_id),
+                detail_json: Some(&detail),
+                result,
+            },
+        )
+        .await;
+    }
+
+    /// Resolve and validate the plugins root itself: it must be canonical and
+    /// not group/world-writable, owned by root (production) or by the current
+    /// user (explicit dev/test mode). Returns the owning UID when acceptable.
+    fn plugins_root_owner(&self) -> Option<u32> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let canonical = self.plugins_dir.canonicalize().ok()?;
+            let meta = std::fs::metadata(&canonical).ok()?;
+            let mode = meta.permissions().mode();
+            if mode & 0o022 != 0 {
+                return None;
+            }
+            let uid = meta.uid();
+            let euid = unsafe { libc::geteuid() };
+            if uid == 0 || uid == euid {
+                Some(uid)
+            } else {
+                None
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = self.plugins_dir;
+            None
+        }
+    }
+
+    /// Validate that a discovered plugin directory is confined inside the
+    /// canonical plugins root, every directory from root to base is owned by
+    /// the tree owner and is not group/world-writable, and the manifest and
+    /// backend executable are regular non-writable files of the same owner.
+    /// Parent directories (e.g. /tmp sticky dirs) are intentionally not part
+    /// of the check: only the plugin tree itself must be confined.
+    fn plugin_dir_provenance_ok(
+        &self,
+        base_dir: &Path,
+        manifest: &PluginManifest,
+        root_owner: u32,
+    ) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let Some(root) = self.plugins_dir.canonicalize().ok() else {
+                return false;
+            };
+            let Some(base) = base_dir.canonicalize().ok() else {
+                return false;
+            };
+            if base == root || !base.starts_with(&root) {
+                return false;
+            }
+            let Ok(rel) = base.strip_prefix(&root) else {
+                return false;
+            };
+            let mut cur = root;
+            for comp in rel.components() {
+                cur.push(comp);
+                let Ok(meta) = std::fs::symlink_metadata(&cur) else {
+                    return false;
+                };
+                if meta.file_type().is_symlink() {
+                    return false;
+                }
+                if meta.uid() != root_owner {
+                    return false;
+                }
+                if meta.permissions().mode() & 0o022 != 0 {
+                    return false;
+                }
+            }
+            if !Self::file_owned_readonly(&base.join("plugin.toml"), root_owner) {
+                return false;
+            }
+            if let Some(backend) = &manifest.backend {
+                if !Self::file_owned_readonly(&base.join(&backend.exec), root_owner) {
+                    return false;
+                }
+            }
+            true
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (base_dir, manifest, root_owner);
+            true
+        }
+    }
+
+    #[cfg(unix)]
+    fn file_owned_readonly(path: &Path, owner: u32) -> bool {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        !meta.file_type().is_symlink()
+            && meta.uid() == owner
+            && meta.permissions().mode() & 0o022 == 0
+    }
+
+    /// Whether a plugin process is currently tracked and alive.
+    pub async fn is_process_live(&self, plugin_id: &str) -> bool {
+        let procs = self.processes.read().await;
+        match procs.get(plugin_id) {
+            Some(proc_mutex) => {
+                let proc = proc_mutex.lock().await;
+                proc.child.is_some() || (proc.is_transient_unit && proc.pid.is_some())
+            }
+            None => false,
+        }
+    }
+
+    /// Enable a plugin with granted capabilities and start its backend process
+    pub async fn enable_plugin(
+        &self,
+        plugin_id: &str,
+        granted_by: &str,
+    ) -> Result<PluginRecord, AppError> {
+        let record = self
+            .plugin_repo
+            .find_by_id(plugin_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("Plugin {plugin_id} not found")))?;
+
+        let manifest: PluginManifest = serde_json::from_str(&record.manifest_json)
+            .map_err(|e| AppError::Plugin(format!("Failed to deserialize manifest: {e}")))?;
+
+        // Explicit admin enable is the intended grant replacement path:
+        // revoke existing grants and grant the capabilities declared by the
+        // currently installed manifest.
+        self.permissions_repo.revoke_all(plugin_id).await?;
+        self.grant_manifest_capabilities(plugin_id, &manifest, granted_by)
+            .await?;
 
         self.plugin_repo.set_enabled(plugin_id, true).await?;
 
@@ -357,6 +769,15 @@ impl PluginSupervisor {
         plugin_id: &str,
         manifest: &PluginManifest,
     ) -> Result<(), AppError> {
+        // Guard against double-starts: if a live process is already tracked
+        // (e.g. a scan racing an explicit enable) there is nothing to spawn.
+        // Dead/stale entries are not considered live so crash-monitor and
+        // resume restarts can still proceed.
+        if self.is_process_live(plugin_id).await {
+            info!("Plugin '{plugin_id}' is already running, skipping start");
+            return Ok(());
+        }
+
         self.ensure_host_listener().await?;
 
         let backend = manifest.backend.as_ref().ok_or_else(|| {
@@ -1015,6 +1436,134 @@ impl PluginSupervisor {
                 }
             }
         });
+    }
+
+    /// Aggregate read-only `status` probes for the plugin list endpoint.
+    ///
+    /// Reads are served from a short-TTL cache, each live probe is bounded by
+    /// a per-plugin RPC timeout and global semaphore, and this aggregation
+    /// never consumes the HTTP action rate limiter (it performs no state
+    /// changing calls).
+    pub async fn runtime_statuses_for(
+        &self,
+        plugins: &[PluginRecord],
+    ) -> HashMap<String, RuntimeStatusProbe> {
+        let mut probes = HashMap::new();
+        let mut to_fetch: Vec<(String, PathBuf)> = Vec::new();
+
+        {
+            let cache = self.status_cache.read().await;
+            for plugin in plugins {
+                if !plugin.enabled {
+                    continue;
+                }
+                if let Some(cached) = cache.get(&plugin.id) {
+                    if cached.fetched_at.elapsed() < STATUS_CACHE_TTL {
+                        probes.insert(plugin.id.clone(), cached.probe.clone());
+                        continue;
+                    }
+                }
+                let socket = self.plugin_socket_path(&plugin.id);
+                if socket.exists() {
+                    to_fetch.push((plugin.id.clone(), socket));
+                } else {
+                    probes.insert(
+                        plugin.id.clone(),
+                        RuntimeStatusProbe {
+                            status: None,
+                            error: Some(format!(
+                                "status unavailable: plugin '{}' is not running",
+                                plugin.id
+                            )),
+                        },
+                    );
+                }
+            }
+        }
+
+        for (plugin_id, socket) in to_fetch {
+            let probe = self.probe_runtime_status(&plugin_id, &socket).await;
+            {
+                let mut cache = self.status_cache.write().await;
+                cache.insert(
+                    plugin_id.clone(),
+                    CachedRuntimeStatus {
+                        fetched_at: Instant::now(),
+                        probe: probe.clone(),
+                    },
+                );
+            }
+            probes.insert(plugin_id, probe);
+        }
+
+        probes
+    }
+
+    async fn probe_runtime_status(&self, plugin_id: &str, socket: &Path) -> RuntimeStatusProbe {
+        // Bounded concurrency across plugins and concurrent list requests.
+        let _permit = match self.status_attempt_limit.clone().acquire_owned().await {
+            Ok(permit) => permit,
+            Err(_) => {
+                return RuntimeStatusProbe {
+                    status: None,
+                    error: Some(format!(
+                        "status unavailable: semaphore closed for plugin '{plugin_id}'"
+                    )),
+                }
+            }
+        };
+
+        let client = UnixRpcClient::with_timeout(socket, STATUS_RPC_TIMEOUT);
+        let request = RpcRequest::new(serde_json::json!("host-status"), "status", None);
+        match client.call_raw(request).await {
+            Ok(response) => {
+                if let Some(err) = response.error {
+                    if err.code == RpcError::METHOD_NOT_FOUND {
+                        RuntimeStatusProbe {
+                            status: None,
+                            error: Some(format!(
+                                "status unsupported: plugin '{plugin_id}' does not implement the 'status' RPC method"
+                            )),
+                        }
+                    } else {
+                        RuntimeStatusProbe {
+                            status: None,
+                            error: Some(format!(
+                                "status unavailable: 'status' RPC failed for plugin '{plugin_id}': {}",
+                                err.message
+                            )),
+                        }
+                    }
+                } else {
+                    match response.result {
+                        Some(result) if !result.is_null() => match serde_json::from_value::<PluginStatus>(result) {
+                            Ok(status) => RuntimeStatusProbe {
+                                status: Some(status),
+                                error: None,
+                            },
+                            Err(e) => RuntimeStatusProbe {
+                                status: None,
+                                error: Some(format!(
+                                    "status unavailable: malformed 'status' payload from plugin '{plugin_id}': {e}"
+                                )),
+                            },
+                        },
+                        _ => RuntimeStatusProbe {
+                            status: None,
+                            error: Some(format!(
+                                "status unavailable: empty 'status' payload from plugin '{plugin_id}'"
+                            )),
+                        },
+                    }
+                }
+            }
+            Err(e) => RuntimeStatusProbe {
+                status: None,
+                error: Some(format!(
+                    "status unavailable: could not reach plugin '{plugin_id}': {e}"
+                )),
+            },
+        }
     }
 
     fn find_plugin_base_dir(&self, plugin_id: &str, version: &str) -> Result<PathBuf, AppError> {

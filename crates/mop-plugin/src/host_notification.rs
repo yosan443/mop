@@ -127,29 +127,43 @@ impl HostNotificationHandler {
                     _ => JobStatus::Failed,
                 };
 
-                self.job_service
-                    .update_status(&params.job_id, status, params.error.as_deref())
-                    .await?;
-
-                let seq = self.event_seq.fetch_add(1, Ordering::SeqCst);
-                let finish_msg = if let Some(err) = &params.error {
-                    format!("Job finished with status '{}': {}", params.status, err)
-                } else {
-                    format!("Job finished with status '{}'", params.status)
-                };
-                self.job_service
-                    .append_event(
-                        &params.job_id,
-                        seq,
-                        if status == JobStatus::Succeeded {
-                            "info"
+                // Idempotent terminal transition + (if configured) durable outbox
+                // enqueue, all atomic. Ok(None) means the job was already terminal
+                // (e.g. a duplicate finished notification), so nothing is enqueued
+                // a second time and no event is appended.
+                match self
+                    .job_service
+                    .complete_job(&params.job_id, status, params.error.as_deref())
+                    .await?
+                {
+                    Some(_job) => {
+                        let seq = self.event_seq.fetch_add(1, Ordering::SeqCst);
+                        let finish_msg = if let Some(err) = &params.error {
+                            format!("Job finished with status '{}': {}", params.status, err)
                         } else {
-                            "error"
-                        },
-                        &finish_msg,
-                        None,
-                    )
-                    .await?;
+                            format!("Job finished with status '{}'", params.status)
+                        };
+                        self.job_service
+                            .append_event(
+                                &params.job_id,
+                                seq,
+                                if status == JobStatus::Succeeded {
+                                    "info"
+                                } else {
+                                    "error"
+                                },
+                                &finish_msg,
+                                None,
+                            )
+                            .await?;
+                    }
+                    None => {
+                        debug!(
+                            "Ignored duplicate job.finished for job '{}' from plugin '{}' (already terminal)",
+                            params.job_id, sender_plugin_id
+                        );
+                    }
+                }
             }
 
             other => {
@@ -295,5 +309,139 @@ impl HostNotificationHandler {
         });
 
         Ok(handle)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mop_db::{create_sqlite_pool, run_migrations};
+    use sqlx::SqlitePool;
+
+    async fn setup(
+        outbox_enabled: bool,
+    ) -> (HostNotificationHandler, SqlitePool, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("test.db");
+        let pool = create_sqlite_pool(&db_path).await.expect("pool");
+        run_migrations(&pool).await.expect("migrations");
+
+        let job_service = JobService::new(pool.clone()).with_outbox(outbox_enabled);
+        let pid_to_plugin = Arc::new(RwLock::new(HashMap::new()));
+        let handler = HostNotificationHandler::new(
+            job_service.clone(),
+            tmp.path().join("host.sock"),
+            pid_to_plugin,
+        );
+        (handler, pool, tmp)
+    }
+
+    async fn outbox_count(pool: &SqlitePool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM notification_outbox")
+            .fetch_one(pool)
+            .await
+            .expect("outbox count")
+    }
+
+    fn finished(job_id: &str, status: &str, error: Option<&str>) -> RpcNotification {
+        RpcNotification::new(
+            "job.finished",
+            Some(serde_json::json!({
+                "job_id": job_id,
+                "status": status,
+                "error": error,
+            })),
+        )
+    }
+
+    #[tokio::test]
+    async fn test_verified_finish_transitions_and_enqueues_once() {
+        let (handler, pool, _tmp) = setup(true).await;
+        let job = handler
+            .job_service
+            .submit("manga.convert", Some("mop.manga"), "{}", "admin")
+            .await
+            .unwrap();
+
+        handler
+            .handle_notification("mop.manga", finished(&job.id, "completed", None))
+            .await
+            .unwrap();
+
+        let stored = handler.job_service.get(&job.id).await.unwrap().unwrap();
+        assert_eq!(stored.status, JobStatus::Succeeded);
+        assert!(stored.finished_at.is_some());
+        assert_eq!(outbox_count(&pool).await, 1);
+
+        // Duplicate finished notification from the same verified plugin: no second
+        // outbox row, no second finish event.
+        handler
+            .handle_notification(
+                "mop.manga",
+                finished(&job.id, "completed", Some("duplicate")),
+            )
+            .await
+            .unwrap();
+        assert_eq!(outbox_count(&pool).await, 1);
+        let events = handler.job_service.get_events(&job.id).await.unwrap();
+        assert_eq!(events.len(), 1);
+        let stored = handler.job_service.get(&job.id).await.unwrap().unwrap();
+        assert_eq!(stored.error, None, "duplicate must not rewrite result");
+    }
+
+    #[tokio::test]
+    async fn test_spoofed_finish_rejected_no_outbox() {
+        let (handler, pool, _tmp) = setup(true).await;
+        let job = handler
+            .job_service
+            .submit("manga.convert", Some("mop.manga"), "{}", "admin")
+            .await
+            .unwrap();
+
+        let err = handler
+            .handle_notification("mop.hello", finished(&job.id, "completed", None))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("does not belong to plugin"),
+            "got: {err}"
+        );
+
+        let stored = handler.job_service.get(&job.id).await.unwrap().unwrap();
+        assert_eq!(stored.status, JobStatus::Queued);
+        assert_eq!(outbox_count(&pool).await, 0);
+    }
+
+    #[tokio::test]
+    async fn test_finish_without_outbox_still_transitions() {
+        let (handler, pool, _tmp) = setup(false).await;
+        let job = handler
+            .job_service
+            .submit("hello.ping", Some("mop.hello"), "{}", "admin")
+            .await
+            .unwrap();
+
+        handler
+            .handle_notification("mop.hello", finished(&job.id, "failed", Some("boom")))
+            .await
+            .unwrap();
+
+        let stored = handler.job_service.get(&job.id).await.unwrap().unwrap();
+        assert_eq!(stored.status, JobStatus::Failed);
+        assert_eq!(stored.error.as_deref(), Some("boom"));
+        assert_eq!(outbox_count(&pool).await, 0);
+    }
+
+    #[tokio::test]
+    async fn test_unknown_finish_method_ignored() {
+        let (handler, pool, _tmp) = setup(true).await;
+        handler
+            .handle_notification(
+                "mop.hello",
+                RpcNotification::new("job.unknown", Some(serde_json::json!({}))),
+            )
+            .await
+            .unwrap();
+        assert_eq!(outbox_count(&pool).await, 0);
     }
 }

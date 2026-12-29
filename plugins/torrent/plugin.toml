@@ -1,0 +1,16 @@
+id = "mop.torrent"
+name = "Torrent Client"
+version = "1.0.0"
+api_version = "1"
+description = "Torrent downloader embedded with librqbit"
+
+[ui]
+entry = "ui/index.js"
+element = "mop-plugin-torrent"
+
+[backend]
+exec = "mop-plugin-torrent"
+
+[capabilities]
+filesystem_write = ["/var/lib/mop/torrents"]
+network = true

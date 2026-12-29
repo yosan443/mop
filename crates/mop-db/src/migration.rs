@@ -15,7 +15,13 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), AppError> {
     .map_err(|e| AppError::Database(format!("Failed to create schema_migrations table: {e}")))?;
 
     // Define migrations
-    let migrations: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_initial_schema.sql"))];
+    let migrations: &[(i64, &str)] = &[
+        (1, include_str!("../migrations/0001_initial_schema.sql")),
+        (
+            2,
+            include_str!("../migrations/0002_notification_outbox.sql"),
+        ),
+    ];
 
     for (version, sql) in migrations {
         let exists: (i64,) =

@@ -30,6 +30,8 @@ if [ "${SKIP_BUILD:-false}" != "true" ]; then
         -p mop-cli \
         -p mop-plugin-manga \
         -p mop-plugin-video \
+        -p mop-plugin-download \
+        -p mop-plugin-torrent \
         -p mop-plugin-hello
 fi
 
@@ -98,7 +100,7 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: mop contributors <yosan443@users.noreply.github.com>
 Depends: systemd, policykit-1 | polkitd, libc6, libsqlite3-0, libsystemd0, adduser
-Recommends: mop-plugin-manga, mop-plugin-video
+Recommends: mop-plugin-manga, mop-plugin-video, mop-plugin-download, mop-plugin-torrent
 Description: Master-of-Process daemon and management web console
  mop is a lightweight, secure process supervisor and Docker/Systemd
  management console with embedded Vue 3 SPA and PWA support.
@@ -382,5 +384,179 @@ chmod 0755 "${VIDEO_STAGE}/DEBIAN"
 dpkg-deb --root-owner-group --build "${VIDEO_STAGE}" "${TARGET_DEB_DIR}/mop-plugin-video_${VERSION}_${ARCH}.deb"
 echo "✓ Built ${TARGET_DEB_DIR}/mop-plugin-video_${VERSION}_${ARCH}.deb"
 
-echo "=== Successfully built all 3 debian packages in ${TARGET_DEB_DIR} ==="
+# ------------------------------------------------------------------------------
+# 6. Package: mop-plugin-download
+# ------------------------------------------------------------------------------
+echo "--> Staging mop-plugin-download package..."
+DOWNLOAD_STAGE="${STAGE_BASE}/stage-mop-plugin-download"
+DOWNLOAD_PLUGIN_DIR="${DOWNLOAD_STAGE}/var/lib/mop/plugins/mop.download/${VERSION}"
+rm -rf "${DOWNLOAD_STAGE}"
+mkdir -p "${DOWNLOAD_PLUGIN_DIR}/ui" "${DOWNLOAD_STAGE}/DEBIAN"
+
+cp "${RELEASE_BIN}/mop-plugin-download" "${DOWNLOAD_PLUGIN_DIR}/mop-plugin-download"
+chmod 0755 "${DOWNLOAD_PLUGIN_DIR}/mop-plugin-download"
+cp "${ROOT_DIR}/plugins/download/plugin.toml" "${DOWNLOAD_PLUGIN_DIR}/plugin.toml"
+chmod 0644 "${DOWNLOAD_PLUGIN_DIR}/plugin.toml"
+cp "${ROOT_DIR}/plugins/download/ui/index.js" "${DOWNLOAD_PLUGIN_DIR}/ui/index.js"
+chmod 0644 "${DOWNLOAD_PLUGIN_DIR}/ui/index.js"
+
+cat << EOF > "${DOWNLOAD_STAGE}/DEBIAN/control"
+Package: mop-plugin-download
+Version: ${VERSION}
+Section: utils
+Priority: optional
+Architecture: ${ARCH}
+Maintainer: mop contributors <yosan443@users.noreply.github.com>
+Depends: mop (= ${VERSION})
+Description: URL downloader plugin for mop
+ Downloads files from HTTP/HTTPS URLs into /var/lib/mop/downloads.
+EOF
+
+cat << 'EOF' > "${DOWNLOAD_STAGE}/DEBIAN/postinst"
+#!/bin/sh
+set -e
+
+case "$1" in
+    configure)
+        if ! getent group mop-ipc >/dev/null; then
+            addgroup --system mop-ipc
+        fi
+        if ! getent passwd mop-plugin-download >/dev/null; then
+            adduser --system \
+                --ingroup mop-ipc \
+                --home /nonexistent \
+                --no-create-home \
+                --gecos "mop download plugin" \
+                mop-plugin-download
+        fi
+
+        # Create the default data directory only if it does not exist; never
+        # recursively chown existing downloads.
+        if [ ! -d /var/lib/mop/downloads ]; then
+            install -d -o mop-plugin-download -g mop-plugin-download -m 0750 /var/lib/mop/downloads
+        fi
+
+        chown -R root:root /var/lib/mop/plugins/mop.download
+        chmod 0755 /var/lib/mop/plugins/mop.download
+
+        if [ -d /run/systemd/system ]; then
+            systemctl try-restart mop.service >/dev/null 2>&1 || true
+        fi
+    ;;
+esac
+
+exit 0
+EOF
+chmod 0755 "${DOWNLOAD_STAGE}/DEBIAN/postinst"
+
+cat << 'EOF' > "${DOWNLOAD_STAGE}/DEBIAN/postrm"
+#!/bin/sh
+set -e
+
+case "$1" in
+    remove|purge)
+        if [ -d /run/systemd/system ]; then
+            systemctl try-restart mop.service >/dev/null 2>&1 || true
+        fi
+    ;;
+esac
+
+exit 0
+EOF
+chmod 0755 "${DOWNLOAD_STAGE}/DEBIAN/postrm"
+chmod 0644 "${DOWNLOAD_STAGE}/DEBIAN/control"
+chmod 0755 "${DOWNLOAD_STAGE}/DEBIAN"
+
+dpkg-deb --root-owner-group --build "${DOWNLOAD_STAGE}" "${TARGET_DEB_DIR}/mop-plugin-download_${VERSION}_${ARCH}.deb"
+echo "✓ Built ${TARGET_DEB_DIR}/mop-plugin-download_${VERSION}_${ARCH}.deb"
+
+# ------------------------------------------------------------------------------
+# 7. Package: mop-plugin-torrent
+# ------------------------------------------------------------------------------
+echo "--> Staging mop-plugin-torrent package..."
+TORRENT_STAGE="${STAGE_BASE}/stage-mop-plugin-torrent"
+TORRENT_PLUGIN_DIR="${TORRENT_STAGE}/var/lib/mop/plugins/mop.torrent/${VERSION}"
+rm -rf "${TORRENT_STAGE}"
+mkdir -p "${TORRENT_PLUGIN_DIR}/ui" "${TORRENT_STAGE}/DEBIAN"
+
+cp "${RELEASE_BIN}/mop-plugin-torrent" "${TORRENT_PLUGIN_DIR}/mop-plugin-torrent"
+chmod 0755 "${TORRENT_PLUGIN_DIR}/mop-plugin-torrent"
+cp "${ROOT_DIR}/plugins/torrent/plugin.toml" "${TORRENT_PLUGIN_DIR}/plugin.toml"
+chmod 0644 "${TORRENT_PLUGIN_DIR}/plugin.toml"
+cp "${ROOT_DIR}/plugins/torrent/ui/index.js" "${TORRENT_PLUGIN_DIR}/ui/index.js"
+chmod 0644 "${TORRENT_PLUGIN_DIR}/ui/index.js"
+
+cat << EOF > "${TORRENT_STAGE}/DEBIAN/control"
+Package: mop-plugin-torrent
+Version: ${VERSION}
+Section: utils
+Priority: optional
+Architecture: ${ARCH}
+Maintainer: mop contributors <yosan443@users.noreply.github.com>
+Depends: mop (= ${VERSION})
+Description: Torrent client plugin for mop
+ Downloads torrents with an embedded librqbit session into /var/lib/mop/torrents.
+EOF
+
+cat << 'EOF' > "${TORRENT_STAGE}/DEBIAN/postinst"
+#!/bin/sh
+set -e
+
+case "$1" in
+    configure)
+        if ! getent group mop-ipc >/dev/null; then
+            addgroup --system mop-ipc
+        fi
+        if ! getent passwd mop-plugin-torrent >/dev/null; then
+            adduser --system \
+                --ingroup mop-ipc \
+                --home /nonexistent \
+                --no-create-home \
+                --gecos "mop torrent plugin" \
+                mop-plugin-torrent
+        fi
+
+        # Create only missing default directories; never recursively chown
+        # existing torrent data.
+        for dir in /var/lib/mop/torrents /var/lib/mop/torrents/output /var/lib/mop/torrents/state; do
+            if [ ! -d "$dir" ]; then
+                install -d -o mop-plugin-torrent -g mop-plugin-torrent -m 0750 "$dir"
+            fi
+        done
+
+        chown -R root:root /var/lib/mop/plugins/mop.torrent
+        chmod 0755 /var/lib/mop/plugins/mop.torrent
+
+        if [ -d /run/systemd/system ]; then
+            systemctl try-restart mop.service >/dev/null 2>&1 || true
+        fi
+    ;;
+esac
+
+exit 0
+EOF
+chmod 0755 "${TORRENT_STAGE}/DEBIAN/postinst"
+
+cat << 'EOF' > "${TORRENT_STAGE}/DEBIAN/postrm"
+#!/bin/sh
+set -e
+
+case "$1" in
+    remove|purge)
+        if [ -d /run/systemd/system ]; then
+            systemctl try-restart mop.service >/dev/null 2>&1 || true
+        fi
+    ;;
+esac
+
+exit 0
+EOF
+chmod 0755 "${TORRENT_STAGE}/DEBIAN/postrm"
+chmod 0644 "${TORRENT_STAGE}/DEBIAN/control"
+chmod 0755 "${TORRENT_STAGE}/DEBIAN"
+
+dpkg-deb --root-owner-group --build "${TORRENT_STAGE}" "${TARGET_DEB_DIR}/mop-plugin-torrent_${VERSION}_${ARCH}.deb"
+echo "✓ Built ${TARGET_DEB_DIR}/mop-plugin-torrent_${VERSION}_${ARCH}.deb"
+
+echo "=== Successfully built all 5 debian packages in ${TARGET_DEB_DIR} ==="
 ls -lh "${TARGET_DEB_DIR}"/*.deb

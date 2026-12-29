@@ -73,15 +73,72 @@ pub fn mask_json_value(val: &mut serde_json::Value) {
     }
 }
 
-/// Generate a sanitized TOML string from Config
-pub fn mask_config_secrets(config: &Config) -> String {
-    let mut val = serde_json::to_value(config).unwrap_or(serde_json::json!({}));
-    mask_json_value(&mut val);
-    if let Ok(toml_val) = toml::Value::try_from(val) {
-        toml::to_string_pretty(&toml_val).unwrap_or_default()
-    } else {
-        String::new()
+/// Mask secret-bearing values inside a `toml::Value` in place. Key names are
+/// matched case-insensitively on the same substrings as [`mask_json_value`].
+fn mask_toml_secrets(val: &mut toml::Value) {
+    match val {
+        toml::Value::Table(table) => {
+            let keys: Vec<String> = table.keys().cloned().collect();
+            for key in keys {
+                let lower = key.to_lowercase();
+                if lower.contains("secret")
+                    || lower.contains("password")
+                    || lower.contains("token")
+                    || lower.contains("key")
+                {
+                    if let Some(entry) = table.get_mut(&key) {
+                        *entry = toml::Value::String("***".to_string());
+                    }
+                } else if let Some(entry) = table.get_mut(&key) {
+                    mask_toml_secrets(entry);
+                }
+            }
+        }
+        toml::Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                mask_toml_secrets(item);
+            }
+        }
+        _ => {}
     }
+}
+
+/// Conservatively redact notification webhook fields from a `toml::Value`.
+///
+/// The webhook endpoint URL and topic can be sensitive (e.g. an ntfy topic
+/// that identifies a team or a URL carrying an access query), so they are
+/// masked in addition to the generic key-based secret scan. Bearer references
+/// (`bearer_env` / `bearer_file`) are also redacted so backups never reveal
+/// how the notification token is sourced.
+fn mask_notification_toml(val: &mut toml::Value) {
+    let Some(webhook) = val
+        .get_mut("notifications")
+        .and_then(|v| v.as_table_mut())
+        .and_then(|t| t.get_mut("webhook"))
+        .and_then(|v| v.as_table_mut())
+    else {
+        return;
+    };
+    for key in ["endpoint", "topic", "bearer_env", "bearer_file"] {
+        if webhook.contains_key(key) {
+            webhook.insert(key.to_string(), toml::Value::String("***".to_string()));
+        }
+    }
+}
+
+/// Generate a sanitized TOML string from Config
+///
+/// Serializes directly to `toml::Value` (rather than through JSON) so optional
+/// fields and nested maps survive intact while only secret-bearing values are
+/// masked. Returns an empty string only when serialization itself fails.
+pub fn mask_config_secrets(config: &Config) -> String {
+    let mut val = match toml::Value::try_from(config) {
+        Ok(v) => v,
+        Err(_) => return String::new(),
+    };
+    mask_toml_secrets(&mut val);
+    mask_notification_toml(&mut val);
+    toml::to_string_pretty(&val).unwrap_or_default()
 }
 
 /// Perform an SQLite online backup (sqlite3_backup / VACUUM INTO)

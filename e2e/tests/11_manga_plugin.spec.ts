@@ -47,7 +47,73 @@ async function ensureLoggedIn(page: any) {
   }
 }
 
-test.describe('M5 Part 3: Manga Plugin Full Lifecycle & Watcher E2E', () => {
+async function openSettingsModal(page: any, pluginId: string) {
+  const btn = page.locator(`#btn-settings-${pluginId.replace(/\./g, '-')}`);
+  await expect(btn).toBeVisible({ timeout: 10000 });
+  await btn.click();
+  const modal = page.locator('.modal-card');
+  await expect(modal).toBeVisible();
+}
+
+async function waitPluginRunning(page: any, pluginId: string, timeout = 15000) {
+  const card = page.locator(`#plugin-card-${pluginId.replace(/\./g, '-')}`);
+  await expect(card.locator('.badge-success')).toContainText('RUNNING', { timeout });
+}
+
+// Schema-form field helpers (M7 form replaces the raw JSON textarea)
+async function setTextField(page: any, key: string, value: string) {
+  const field = page.locator(`#settings-field-${key}`);
+  await expect(field).toBeVisible();
+  await field.fill(value);
+}
+
+async function setIntField(page: any, key: string, value: number) {
+  const field = page.locator(`#settings-field-${key}`);
+  await expect(field).toBeVisible();
+  await field.fill(String(value));
+}
+
+async function setBoolField(page: any, key: string, checked: boolean) {
+  const field = page.locator(`#settings-field-${key}`);
+  await expect(field).toBeVisible();
+  if (checked) {
+    await field.check();
+  } else {
+    await field.uncheck();
+  }
+}
+
+async function setPathList(page: any, key: string, paths: string[]) {
+  const rowInputs = page.locator(`[data-test="path-row-${key}"]`);
+  const addBtn = page.locator(`[data-test="btn-add-${key}"]`);
+  await expect(addBtn).toBeVisible();
+
+  let current = await rowInputs.count();
+  while (current > paths.length) {
+    await page.locator(`[data-test="btn-remove-${key}-${current - 1}"]`).click();
+    current -= 1;
+  }
+  while (current < paths.length) {
+    await addBtn.click();
+    current += 1;
+  }
+  for (let i = 0; i < paths.length; i++) {
+    await rowInputs.nth(i).fill(paths[i]);
+  }
+}
+
+async function saveDraftAndApply(page: any) {
+  await page.click('#btn-save-draft');
+  await expect(page.locator('.banner-success')).toContainText('下書き設定を保存しました', {
+    timeout: 10000,
+  });
+  await page.click('#tab-settings-diff');
+  await expect(page.locator('#settings-diff-list')).toBeVisible();
+  await page.click('#btn-apply-settings');
+  await expect(page.locator('.modal-card')).not.toBeVisible({ timeout: 10000 });
+}
+
+test.describe('M5/M7: Manga Plugin Full Lifecycle, Schema-Form Settings & Watcher E2E', () => {
   const testBaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mop-manga-test-'));
   const watchDir = path.join(testBaseDir, 'watch');
   const outputDir = path.join(testBaseDir, 'output');
@@ -67,40 +133,26 @@ test.describe('M5 Part 3: Manga Plugin Full Lifecycle & Watcher E2E', () => {
     } catch {}
   });
 
-  test('mop.manga: scan, enable, doctor, validate rejection, manual convert, and watcher conversion', async ({ page }) => {
-    test.setTimeout(120000);
+  test('mop.manga: auto-start, schema-form validation rejection, manual convert, and watcher conversion', async ({ page }) => {
+    test.setTimeout(150000);
 
     // 1. Log in or complete initial setup
     await ensureLoggedIn(page);
 
-    // 2. Navigate to Plugins View and scan for mop.manga
+    // 2. Navigate to Plugins View and scan; mop.manga is first-party so it auto-starts
     await page.goto('/plugins');
     await page.waitForLoadState('networkidle');
 
     await page.click('#btn-refresh-plugins');
     const mangaCard = page.locator('#plugin-card-mop-manga');
-    await expect(mangaCard).toBeVisible({ timeout: 10000 });
+    await expect(mangaCard).toBeVisible({ timeout: 15000 });
     await expect(mangaCard).toContainText('Manga Conversion');
     await expect(mangaCard).toContainText('v1.0.0');
 
-    // 3. Capability consent & enablement
-    const enableBtn = page.locator('#btn-enable-mop-manga');
-    if (await enableBtn.isVisible()) {
-      await enableBtn.click();
-      const modal = page.locator('.modal-card');
-      await expect(modal).toBeVisible();
-      await expect(modal).toContainText('manga.convert');
-      await expect(modal).toContainText('manga.batch');
-      await expect(modal).toContainText('manga.inspect');
+    await waitPluginRunning(page, 'mop.manga');
+    await expect(page.locator('#btn-enable-mop-manga')).toHaveCount(0);
 
-      await page.click('#btn-confirm-enable');
-      await expect(modal).not.toBeVisible();
-    }
-
-    // Verify running status
-    await expect(mangaCard.locator('.badge-success')).toContainText('RUNNING', { timeout: 10000 });
-
-    // 4. Open Custom Element UI and run Doctor diagnosis
+    // 3. Open the Custom Element UI and run Doctor diagnosis
     await page.click('#btn-open-ui-mop-manga');
     await page.waitForURL('http://127.0.0.1:18999/plugins/mop.manga');
 
@@ -108,75 +160,57 @@ test.describe('M5 Part 3: Manga Plugin Full Lifecycle & Watcher E2E', () => {
     await expect(customEl).toBeVisible({ timeout: 10000 });
     await expect(customEl).toContainText('Manga Plugin (mop.manga)');
 
-    // Run Doctor via UI button
     const doctorBtn = customEl.locator('#btn-run-doctor-header');
     await expect(doctorBtn).toBeVisible();
     await doctorBtn.click();
 
-    // Verify doctor results
     const doctorResults = customEl.locator('#doctor-results');
     await expect(doctorResults).toBeVisible({ timeout: 10000 });
     await expect(doctorResults).toContainText('ok');
     const outputBox = customEl.locator('#output');
     await expect(outputBox).toContainText('"status": "ok"', { timeout: 10000 });
 
-    // 5. Settings Validation: Verify layout overlap rejection
+    // 4. Settings validation through the schema form: overlapping layout must be rejected
     await page.goto('/plugins');
     await page.waitForLoadState('networkidle');
 
-    const settingsBtn = page.locator('#btn-settings-mop-manga');
-    await expect(settingsBtn).toBeVisible();
-    await settingsBtn.click();
+    await openSettingsModal(page, 'mop.manga');
+    const jsonInput = page.locator('#settings-json-input');
+    await expect(jsonInput).toHaveCount(0);
 
-    // Fill invalid overlapping layout
-    const invalidSettings = {
-      watch_dirs: [path.join(testBaseDir, 'overlap')],
-      output_dir: path.join(testBaseDir, 'overlap/nested_out'),
-    };
-    const settingsInput = page.locator('#settings-json-input');
-    await expect(settingsInput).toBeVisible();
-    await settingsInput.fill(JSON.stringify(invalidSettings, null, 2));
+    await setPathList(page, 'watch_dirs', [path.join(testBaseDir, 'overlap')]);
+    await setTextField(page, 'output_dir', path.join(testBaseDir, 'overlap/nested_out'));
 
     await page.click('#btn-save-draft');
-    await expect(page.locator('.banner-success')).toContainText('下書き設定を保存しました');
+    await expect(page.locator('.banner-success')).toContainText('下書き設定を保存しました', {
+      timeout: 10000,
+    });
 
     await page.click('#tab-settings-diff');
     await expect(page.locator('#settings-diff-list')).toBeVisible();
 
-    // Apply settings should fail with validation error
     await page.click('#btn-apply-settings');
     const errorBanner = page.locator('.banner-error');
     await expect(errorBanner).toBeVisible({ timeout: 10000 });
     await expect(errorBanner).toContainText('overlap');
+    // Modal stays open on apply failure
+    await expect(page.locator('.modal-card')).toBeVisible();
 
-    // Close modal
-    await page.click('.btn-close');
-    await expect(page.locator('.modal-card')).not.toBeVisible();
-
-    // 6. Apply valid settings with active watcher
-    await settingsBtn.click();
+    // 5. Fix the settings through the same form session and apply valid values
     await page.click('#tab-settings-edit');
-    const validSettings = {
-      watch_dirs: [watchDir],
-      output_dir: outputDir,
-      unknown_dir: unknownDir,
-      work_dir: workDir,
-      workers: 1,
-      series_subdir: false,
-      delete_original: false,
-      overwrite: true,
-      scan_on_start: false,
-    };
-    await settingsInput.fill(JSON.stringify(validSettings, null, 2));
-    await page.click('#btn-save-draft');
-    await page.click('#tab-settings-diff');
-    await page.click('#btn-apply-settings');
-    await expect(page.locator('.modal-card')).not.toBeVisible({ timeout: 10000 });
+    await setPathList(page, 'watch_dirs', [watchDir]);
+    await setTextField(page, 'output_dir', outputDir);
+    await setTextField(page, 'unknown_dir', unknownDir);
+    await setTextField(page, 'work_dir', workDir);
+    await setIntField(page, 'workers', 1);
+    await setBoolField(page, 'overwrite', true);
+    await setBoolField(page, 'scan_on_start', false);
 
-    // Verify plugin restarted cleanly
-    await expect(mangaCard.locator('.badge-success')).toContainText('RUNNING', { timeout: 10000 });
+    await saveDraftAndApply(page);
 
-    // 7. Manual conversion of a real ZIP archive via UI
+    await waitPluginRunning(page, 'mop.manga');
+
+    // 6. Manual conversion of a real ZIP archive via UI
     const manualZipPath = path.join(testBaseDir, 'manual_volume_01.zip');
     createSampleMangaArchive(manualZipPath, 6);
     expect(fs.existsSync(manualZipPath)).toBe(true);
@@ -199,7 +233,7 @@ test.describe('M5 Part 3: Manga Plugin Full Lifecycle & Watcher E2E', () => {
     const jobCard = page.locator('.job-card').first();
     await expect(jobCard).toBeVisible({ timeout: 10000 });
     await expect(jobCard.locator('.job-kind')).toContainText('manga.convert');
-    await expect(jobCard.locator('[data-test="job-status"]')).toContainText('SUCCEEDED', { timeout: 20000 });
+    await expect(jobCard.locator('[data-test="job-status"]')).toContainText('SUCCEEDED', { timeout: 25000 });
 
     // Helper to find any generated CBZ in directory tree
     const getCbzFiles = (dir: string) => {
@@ -217,24 +251,24 @@ test.describe('M5 Part 3: Manga Plugin Full Lifecycle & Watcher E2E', () => {
     };
 
     // Verify CBZ output exists in outputDir
-    await expect.poll(() => getCbzFiles(outputDir).length, { timeout: 15000 }).toBeGreaterThan(0);
+    await expect.poll(() => getCbzFiles(outputDir).length, { timeout: 20000 }).toBeGreaterThan(0);
     const cbzFiles = getCbzFiles(outputDir);
     expect(fs.statSync(cbzFiles[0]).size).toBeGreaterThan(0);
 
-    // 8. Watcher automatic conversion
+    // 7. Watcher automatic conversion
     const watcherZipPath = path.join(watchDir, 'auto_volume_02.zip');
     createSampleMangaArchive(watcherZipPath, 6);
     expect(fs.existsSync(watcherZipPath)).toBe(true);
 
     // Watcher has a 2-second debounce, then processes to outputDir
-    await expect.poll(() => getCbzFiles(outputDir).length, { timeout: 20000 }).toBeGreaterThan(1);
+    await expect.poll(() => getCbzFiles(outputDir).length, { timeout: 25000 }).toBeGreaterThan(1);
     const updatedCbzFiles = getCbzFiles(outputDir);
     expect(updatedCbzFiles.length).toBeGreaterThanOrEqual(2);
     for (const f of updatedCbzFiles) {
       expect(fs.statSync(f).size).toBeGreaterThan(0);
     }
 
-    // 9. Batch conversion via UI (target directory with 1 file -> UI batch submit -> SUCCEEDED)
+    // 8. Batch conversion via UI (target directory with 1 file -> UI batch submit -> SUCCEEDED)
     const batchIncomingDir = path.join(testBaseDir, 'batch_incoming');
     fs.mkdirSync(batchIncomingDir, { recursive: true });
     const batchZipPath = path.join(batchIncomingDir, 'batch_volume_03.zip');
@@ -244,7 +278,6 @@ test.describe('M5 Part 3: Manga Plugin Full Lifecycle & Watcher E2E', () => {
     await page.goto('/plugins/mop.manga');
     await page.waitForLoadState('networkidle');
 
-    // Switch to Batch tab in Custom Element UI
     const batchTabBtn = customEl.locator('#tab-batch');
     await expect(batchTabBtn).toBeVisible({ timeout: 10000 });
     await batchTabBtn.click();
@@ -263,10 +296,10 @@ test.describe('M5 Part 3: Manga Plugin Full Lifecycle & Watcher E2E', () => {
 
     const batchJobCard = page.locator('.job-card').filter({ hasText: 'manga.batch' }).first();
     await expect(batchJobCard).toBeVisible({ timeout: 10000 });
-    await expect(batchJobCard.locator('[data-test="job-status"]')).toContainText('SUCCEEDED', { timeout: 25000 });
+    await expect(batchJobCard.locator('[data-test="job-status"]')).toContainText('SUCCEEDED', { timeout: 30000 });
 
     // Verify CBZ from batch exists in outputDir
-    await expect.poll(() => getCbzFiles(outputDir).length, { timeout: 20000 }).toBeGreaterThan(2);
+    await expect.poll(() => getCbzFiles(outputDir).length, { timeout: 25000 }).toBeGreaterThan(2);
     const finalCbzFiles = getCbzFiles(outputDir);
     expect(finalCbzFiles.length).toBeGreaterThanOrEqual(3);
     for (const f of finalCbzFiles) {

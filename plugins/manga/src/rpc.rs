@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::Utc;
 use mop_plugin_sdk::{
     DescribeResult, InitializeParams, JobFinishedParams, JobLogParams, JobProgressParams,
-    PluginJobInfo, RpcError, RpcNotification, RpcRequest, RpcResponse,
+    PluginJobInfo, RpcError, RpcNotification, RpcRequest, RpcResponse, RuntimeStatus,
 };
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
@@ -29,6 +29,7 @@ pub struct PluginState {
     pub worker_pool: Arc<RwLock<Option<Arc<WorkerPool>>>>,
     pub watcher: Arc<Mutex<Option<ResidentWatcher>>>,
     pub cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    pub runtime: Arc<RuntimeStatus>,
 }
 
 impl PluginState {
@@ -40,6 +41,7 @@ impl PluginState {
             worker_pool: Arc::new(RwLock::new(None)),
             watcher: Arc::new(Mutex::new(None)),
             cancels: Arc::new(Mutex::new(HashMap::new())),
+            runtime: Arc::new(RuntimeStatus::new()),
         }
     }
 }
@@ -52,6 +54,7 @@ pub async fn handle_rpc_request(req: RpcRequest, state: &PluginState) -> RpcResp
         "config.schema" => handle_config_schema(req),
         "config.validate" => handle_config_validate(req),
         "config.apply" => handle_config_apply(req, state).await,
+        "status" => handle_status(req, state),
         "job.submit" => handle_job_submit(req, state).await,
         "job.cancel" => handle_job_cancel(req, state),
         "shutdown" => {
@@ -66,6 +69,16 @@ pub async fn handle_rpc_request(req: RpcRequest, state: &PluginState) -> RpcResp
             RpcError::method_not_found(format!("Unknown method '{}'", req.method)),
         ),
     }
+}
+
+/// Read-only `status` RPC: reports the actual watch registration state and
+/// process-lifetime counters maintained by the watcher and worker pool.
+fn handle_status(req: RpcRequest, state: &PluginState) -> RpcResponse {
+    let status = state.runtime.snapshot();
+    RpcResponse::success(
+        req.id,
+        serde_json::to_value(&status).unwrap_or(serde_json::json!({})),
+    )
 }
 
 async fn handle_initialize(req: RpcRequest, state: &PluginState) -> RpcResponse {
@@ -99,13 +112,21 @@ async fn handle_initialize(req: RpcRequest, state: &PluginState) -> RpcResponse 
         *cfg_guard = (*cfg_arc).clone();
     }
 
-    let pool = Arc::new(WorkerPool::new(cfg_arc.workers, Arc::clone(&cfg_arc)));
+    let pool = Arc::new(WorkerPool::new(
+        cfg_arc.workers,
+        Arc::clone(&cfg_arc),
+        Arc::clone(&state.runtime),
+    ));
     {
         let mut pool_guard = state.worker_pool.write().await;
         *pool_guard = Some(Arc::clone(&pool));
     }
 
-    match ResidentWatcher::start(Arc::clone(&cfg_arc), Arc::clone(&pool)) {
+    match ResidentWatcher::start(
+        Arc::clone(&cfg_arc),
+        Arc::clone(&pool),
+        Arc::clone(&state.runtime),
+    ) {
         Ok(w) => {
             let mut watcher_guard = state.watcher.lock().unwrap();
             *watcher_guard = Some(w);
@@ -113,6 +134,9 @@ async fn handle_initialize(req: RpcRequest, state: &PluginState) -> RpcResponse 
         }
         Err(e) => {
             warn!("Failed to start ResidentWatcher during initialize: {e}");
+            state
+                .runtime
+                .set_watch_state(0, Some(format!("failed to start watcher: {e}")));
         }
     }
 

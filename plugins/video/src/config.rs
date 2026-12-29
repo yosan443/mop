@@ -1,25 +1,22 @@
-use std::env;
 use std::path::PathBuf;
 
 pub use mop_plugin_common::paths::normalize;
 use serde::{Deserialize, Serialize};
 
-fn home_dir() -> PathBuf {
-    env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
+const DEFAULT_WATCH_DIR: &str = "/var/lib/mop/video/incoming";
+const DEFAULT_VIDEO_DIR: &str = "/var/lib/mop/video/output";
+const DEFAULT_WORK_DIR: &str = "/var/lib/mop/video/work";
 
 fn default_watch_dir() -> PathBuf {
-    home_dir().join("video")
+    PathBuf::from(DEFAULT_WATCH_DIR)
 }
 
 fn default_video_dir() -> PathBuf {
-    home_dir().join("video-mp4")
+    PathBuf::from(DEFAULT_VIDEO_DIR)
 }
 
 fn default_work_dir() -> PathBuf {
-    home_dir().join(".cache").join("mop-video")
+    PathBuf::from(DEFAULT_WORK_DIR)
 }
 
 /// Runtime configuration for mop-plugin-video.
@@ -111,26 +108,36 @@ impl VideoConfig {
             "properties": {
                 "watch_dirs": {
                     "type": "array",
-                    "items": { "type": "string" },
+                    "items": { "type": "string", "format": "path" },
+                    "default": [DEFAULT_WATCH_DIR],
+                    "title": "Watch directories",
                     "description": "Directories monitored for incoming video files and archives"
                 },
                 "video_dir": {
                     "type": "string",
+                    "format": "path",
+                    "default": DEFAULT_VIDEO_DIR,
+                    "title": "Video output directory",
                     "description": "Destination directory for transcoded HEVC MP4 videos"
                 },
                 "work_dir": {
                     "type": "string",
+                    "format": "path",
+                    "default": DEFAULT_WORK_DIR,
+                    "title": "Work directory",
                     "description": "Temporary extraction and processing directory"
                 },
                 "workers": {
                     "type": "integer",
                     "minimum": 1,
                     "default": 1,
+                    "title": "Workers",
                     "description": "Number of concurrent transcode workers"
                 },
                 "preset": {
                     "type": "string",
                     "default": "medium",
+                    "title": "x265 preset",
                     "description": "x265 encoding preset (e.g. ultrafast, fast, medium, slow)"
                 },
                 "crf": {
@@ -138,31 +145,37 @@ impl VideoConfig {
                     "minimum": 0,
                     "maximum": 51,
                     "default": 23,
+                    "title": "CRF",
                     "description": "Constant Rate Factor (0-51, lower means higher quality)"
                 },
                 "delete_original": {
                     "type": "boolean",
                     "default": false,
+                    "title": "Delete original",
                     "description": "Delete source video after successful transcode"
                 },
                 "overwrite": {
                     "type": "boolean",
                     "default": false,
+                    "title": "Overwrite",
                     "description": "Overwrite destination video if it already exists"
                 },
                 "scan_on_start": {
                     "type": "boolean",
                     "default": true,
+                    "title": "Scan on start",
                     "description": "Scan watch_dirs on startup for existing videos"
                 },
                 "manga_image_threshold": {
                     "type": "integer",
                     "default": 5,
-                    "description": "Minimum image count to classify archive as manga"
+                    "title": "Manga image threshold",
+                    "description": "Minimum image count to classify an archive as manga"
                 },
                 "remove_macos_metadata": {
                     "type": "boolean",
                     "default": true,
+                    "title": "Remove macOS metadata",
                     "description": "Ignore macOS metadata files when classifying archives"
                 }
             }
@@ -174,20 +187,35 @@ impl VideoConfig {
 mod tests {
     use super::*;
 
+    fn layout_cfg(watch: &str, video: &str, work: &str) -> VideoConfig {
+        VideoConfig {
+            watch_dirs: vec![PathBuf::from(watch)],
+            video_dir: PathBuf::from(video),
+            work_dir: PathBuf::from(work),
+            ..VideoConfig::default()
+        }
+    }
+
     #[test]
     fn test_validate_layout_overlap_rejection() {
-        let mut cfg = VideoConfig::default();
-        cfg.watch_dirs = vec![PathBuf::from("/srv/videos")];
-        cfg.video_dir = PathBuf::from("/srv/videos/mp4"); // nested inside watch!
-        assert!(cfg.validate_layout().is_err());
-
-        cfg.watch_dirs = vec![PathBuf::from("/srv/videos/incoming")];
-        cfg.video_dir = PathBuf::from("/srv/videos"); // watch nested inside video_dir!
-        assert!(cfg.validate_layout().is_err());
-
-        cfg.watch_dirs = vec![PathBuf::from("/srv/videos/incoming")];
-        cfg.video_dir = PathBuf::from("/srv/videos/transcoded"); // disjoint siblings
-        assert!(cfg.validate_layout().is_ok());
+        // video_dir nested inside watch is rejected
+        assert!(layout_cfg("/srv/videos", "/srv/videos/mp4", "/srv/work")
+            .validate_layout()
+            .is_err());
+        // watch nested inside video_dir is rejected
+        assert!(
+            layout_cfg("/srv/videos/incoming", "/srv/videos", "/srv/work")
+                .validate_layout()
+                .is_err()
+        );
+        // disjoint siblings are valid
+        assert!(layout_cfg(
+            "/srv/videos/incoming",
+            "/srv/videos/transcoded",
+            "/srv/videos/work"
+        )
+        .validate_layout()
+        .is_ok());
     }
 
     #[test]
@@ -200,5 +228,76 @@ mod tests {
         let properties = schema.get("properties").unwrap();
         assert!(properties.get("manga_image_threshold").is_some());
         assert!(properties.get("remove_macos_metadata").is_some());
+    }
+
+    #[test]
+    fn test_defaults_are_home_independent_and_schema_consistent() {
+        let previous_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", "/tmp/mop-test-home-should-not-appear");
+        let cfg = VideoConfig::default();
+        if let Some(home) = previous_home {
+            std::env::set_var("HOME", home);
+        } else {
+            std::env::remove_var("HOME");
+        }
+
+        assert_eq!(
+            cfg.watch_dirs,
+            vec![PathBuf::from("/var/lib/mop/video/incoming")]
+        );
+        assert_eq!(cfg.video_dir, PathBuf::from("/var/lib/mop/video/output"));
+        assert_eq!(cfg.work_dir, PathBuf::from("/var/lib/mop/video/work"));
+
+        for path in [&cfg.video_dir, &cfg.work_dir] {
+            assert!(
+                !path
+                    .to_string_lossy()
+                    .contains("/tmp/mop-test-home-should-not-appear"),
+                "default path must not depend on HOME: {}",
+                path.display()
+            );
+        }
+        assert!(cfg.validate_layout().is_ok());
+
+        let cfg_value = serde_json::to_value(&cfg).unwrap();
+        let schema = VideoConfig::json_schema();
+        let props = schema.get("properties").unwrap().as_object().unwrap();
+        for key in cfg_value.as_object().unwrap().keys() {
+            assert!(
+                props.contains_key(key),
+                "schema must describe every config field, missing: {key}"
+            );
+        }
+        assert_eq!(props["watch_dirs"]["items"]["format"], "path");
+        assert_eq!(props["video_dir"]["format"], "path");
+        assert_eq!(props["work_dir"]["format"], "path");
+        assert!(props["preset"].get("title").is_some());
+        assert!(props["crf"].get("description").is_some());
+    }
+
+    #[test]
+    fn test_deserialization_preserves_explicit_settings() {
+        let input = serde_json::json!({
+            "watch_dirs": ["/custom/videos"],
+            "video_dir": "/custom/out",
+            "preset": "slow",
+            "crf": 18,
+            "delete_original": true,
+            "workers": 3,
+        });
+        let cfg: VideoConfig = serde_json::from_value(input).unwrap();
+
+        assert_eq!(cfg.watch_dirs, vec![PathBuf::from("/custom/videos")]);
+        assert_eq!(cfg.video_dir, PathBuf::from("/custom/out"));
+        assert_eq!(cfg.preset, "slow");
+        assert_eq!(cfg.crf, 18);
+        assert!(cfg.delete_original);
+        assert_eq!(cfg.workers, 3);
+
+        // untouched fields fall back to system defaults
+        assert_eq!(cfg.work_dir, PathBuf::from("/var/lib/mop/video/work"));
+        assert!(cfg.scan_on_start);
+        assert_eq!(cfg.manga_image_threshold, 5);
+        assert!(!cfg.overwrite);
     }
 }

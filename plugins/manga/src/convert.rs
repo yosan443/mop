@@ -11,6 +11,7 @@ use crate::error::{ConvertError, Reason};
 use crate::image;
 use crate::layout::{self, VolumeUnit};
 use crate::paths;
+use crate::publish;
 use crate::title::{self, VolumeKey};
 
 /// Per-invocation options for a single conversion job.
@@ -32,6 +33,7 @@ pub struct ConvertResult {
 }
 
 /// Per-volume result inside one job.
+#[derive(Debug)]
 pub enum VolumeOutcome {
     Built(PathBuf, u32),
     Skipped(PathBuf),
@@ -89,7 +91,7 @@ pub fn convert_one(input: &Path, cfg: &MangaConfig, opts: &ConvertOptions) -> Co
         Err(ConvertError::OutputExists) => result(
             "skipped",
             Some(Reason::OutputExists),
-            Some(output_path(input, cfg)),
+            Some(effective_output_path(input, cfg)),
             Vec::new(),
             None,
             None,
@@ -163,6 +165,22 @@ pub fn convert_one(input: &Path, cfg: &MangaConfig, opts: &ConvertOptions) -> Co
     };
     log_status(&res, input);
     res
+}
+
+/// The output path reported for an input: the final output location, or its
+/// publish-dir location when publication is configured.
+fn effective_output_path(input: &Path, cfg: &MangaConfig) -> PathBuf {
+    mapped_output(output_path(input, cfg), cfg)
+}
+
+/// Map an output-dir path to its publish-dir equivalent when publishing.
+fn mapped_output(out: PathBuf, cfg: &MangaConfig) -> PathBuf {
+    if cfg.publish_dir.is_some() {
+        if let Ok(p) = publish::dest_for(&out, cfg) {
+            return p;
+        }
+    }
+    out
 }
 
 fn output_path(input: &Path, cfg: &MangaConfig) -> PathBuf {
@@ -280,10 +298,35 @@ fn run(
         .join("_review")
         .join(paths::sanitize_filename(&outer_stem));
 
-    // Build each volume; on failure remove everything this job wrote.
+    // Build each volume into a hidden temporary file first. Final output names
+    // are only touched after every volume of this job has been built (see
+    // `finalize`), so pre-existing CBZ files stay intact when a later volume
+    // fails.
     let mut outcomes: Vec<VolumeOutcome> = Vec::new();
+    let mut built: Vec<BuiltVolume> = Vec::new();
     let mut failed: Option<ConvertError> = None;
     for (i, unit) in units.iter().enumerate() {
+        let file_name = title::volume_file_name(&series, &unit.volume_key, &unit.raw_name);
+        let dest_dir = if low_confidence_unit(unit, &units) {
+            review_root.clone()
+        } else {
+            series_root.clone()
+        };
+        let final_path = dest_dir.join(&file_name);
+
+        if publish::destination_blocked(&final_path, cfg)? {
+            // Report the real final location (publish destination when
+            // publishing) that caused the skip.
+            let reported = mapped_output(final_path.clone(), cfg);
+            info!(
+                "status=skipped input={} output={} reason=output_exists",
+                input.display(),
+                reported.display()
+            );
+            outcomes.push(VolumeOutcome::Skipped(reported));
+            continue;
+        }
+
         let staging = work.join(format!("staging-{i}"));
         fs::create_dir_all(&staging)?;
 
@@ -296,7 +339,6 @@ fn run(
         // Carry the outer ComicInfo.xml into the volume, then fill in
         // Series/Volume/Title.
         let _ = comicinfo::copy_if_present(&root, &staging)?;
-        let file_name = title::volume_file_name(&series, &unit.volume_key, &unit.raw_name);
         let display_title = file_name.trim_end_matches(".cbz");
         let volume_number = match unit.volume_key {
             VolumeKey::Number(n) => Some(n),
@@ -308,28 +350,15 @@ fn run(
             break;
         }
 
-        let dest_dir = if low_confidence_unit(unit, &units) {
-            review_root.clone()
-        } else {
-            series_root.clone()
-        };
-        match cbz::build_cbz(&staging, &dest_dir, &file_name, cfg.overwrite) {
-            Ok(path) => {
+        match cbz::stage_cbz(&staging, &dest_dir, &file_name) {
+            Ok(staged) => {
                 info!(
                     "status=volume input={} output={} pages={}",
                     input.display(),
-                    path.display(),
+                    staged.final_path().display(),
                     pages
                 );
-                outcomes.push(VolumeOutcome::Built(path, pages));
-            }
-            Err(ConvertError::OutputExists) => {
-                info!(
-                    "status=skipped input={} output={} reason=output_exists",
-                    input.display(),
-                    dest_dir.join(&file_name).display()
-                );
-                outcomes.push(VolumeOutcome::Skipped(dest_dir.join(file_name)));
+                built.push(BuiltVolume { staged, pages });
             }
             Err(e) => {
                 failed = Some(e);
@@ -339,13 +368,131 @@ fn run(
     }
 
     if let Some(e) = failed {
-        remove_written(&outcomes);
+        discard_staged(&built);
         cleanup(opts.keep_work_dir_on_error);
         return Err(e);
     }
 
     cleanup(false);
-    Ok(outcomes)
+    match finalize(built, cfg) {
+        Ok(finalized) => {
+            outcomes.extend(finalized);
+            Ok(outcomes)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// A volume whose CBZ has been fully written to a hidden temp file.
+struct BuiltVolume {
+    staged: cbz::StagedCbz,
+    pages: u32,
+}
+
+fn discard_staged(built: &[BuiltVolume]) {
+    for b in built {
+        b.staged.discard();
+    }
+}
+
+/// Activate every staged CBZ under its output name, then publish the complete
+/// set when a publish_dir is configured.
+///
+/// - Existing output files are replaced only after every volume was built and
+///   (when publishing) the whole set can be published. A replaced file is kept
+///   under a backup until the job succeeds, so a later failure restores it.
+/// - With a publish_dir the output dir is only an intermediate staging area:
+///   `overwrite` applies to the never-replaced publish destinations, not to the
+///   scratch output copies.
+/// - Output copies are unlinked only after every volume is visible in the
+///   publish area. Returned `Built` paths point at the final visible location.
+fn finalize(
+    built: Vec<BuiltVolume>,
+    cfg: &MangaConfig,
+) -> Result<Vec<VolumeOutcome>, ConvertError> {
+    if built.is_empty() {
+        return Ok(Vec::new());
+    }
+    let publish = cfg.publish_dir.is_some();
+    let overwrite_output = cfg.overwrite || publish;
+
+    // Preflight the publish area before touching any existing output file.
+    if publish {
+        for b in &built {
+            let dest = publish::dest_for(b.staged.final_path(), cfg)?;
+            if fs::symlink_metadata(&dest).is_ok() {
+                discard_staged(&built);
+                return Err(ConvertError::OutputExists);
+            }
+        }
+    }
+
+    let mut outcomes: Vec<VolumeOutcome> = Vec::new();
+    let mut committed: Vec<cbz::CommittedCbz> = Vec::new();
+    let mut page_counts: Vec<u32> = Vec::new();
+    let mut remaining: Vec<Option<BuiltVolume>> = built.into_iter().map(Some).collect();
+    for i in 0..remaining.len() {
+        let volume = remaining[i].take().expect("volume present");
+        let final_path = volume.staged.final_path().to_path_buf();
+        match cbz::activate(volume.staged, overwrite_output) {
+            Ok(c) => {
+                page_counts.push(volume.pages);
+                committed.push(c);
+            }
+            Err(ConvertError::OutputExists) => {
+                // Another file appeared under this output name while building
+                // (a race); keep the same skip semantics as pre-existing
+                // outputs.
+                outcomes.push(VolumeOutcome::Skipped(final_path));
+            }
+            Err(e) => {
+                for c in committed.iter().rev() {
+                    let _ = c.rollback();
+                }
+                for slot in remaining.iter().flatten() {
+                    slot.staged.discard();
+                }
+                return Err(e);
+            }
+        }
+    }
+
+    if publish {
+        if committed.is_empty() {
+            return Ok(outcomes);
+        }
+        let outputs: Vec<PathBuf> = committed
+            .iter()
+            .map(|c| c.final_path().to_path_buf())
+            .collect();
+        match publish::publish_all(&outputs, cfg, false) {
+            Ok(summary) => {
+                for c in &committed {
+                    let _ = c.finalize();
+                }
+                for (dest, pages) in summary.published.iter().zip(&page_counts) {
+                    outcomes.push(VolumeOutcome::Built(dest.clone(), *pages));
+                }
+                Ok(outcomes)
+            }
+            Err(e) => {
+                // Publication failed: keep the completed output copies and drop
+                // their backups; nothing pre-existing was deleted.
+                for c in &committed {
+                    let _ = c.finalize();
+                }
+                Err(e)
+            }
+        }
+    } else {
+        for (c, pages) in committed.iter().zip(&page_counts) {
+            outcomes.push(VolumeOutcome::Built(c.final_path().to_path_buf(), *pages));
+        }
+        for c in &committed {
+            let _ = c.finalize();
+        }
+        Ok(outcomes)
+    }
 }
 
 /// A unit goes to `_review/<outer-stem>/` when it is low confidence and the
@@ -353,14 +500,6 @@ fn run(
 /// folder so plain inputs keep their normal output path).
 fn low_confidence_unit(unit: &VolumeUnit, units: &[VolumeUnit]) -> bool {
     units.len() > 1 && unit.confidence == title::Confidence::Low
-}
-
-fn remove_written(outcomes: &[VolumeOutcome]) {
-    for o in outcomes {
-        if let VolumeOutcome::Built(p, _) = o {
-            let _ = fs::remove_file(p);
-        }
-    }
 }
 
 /// Strip single-directory wrappers: while the root contains no files and
@@ -475,8 +614,9 @@ fn run_legacy(
 ) -> Result<Vec<VolumeOutcome>, ConvertError> {
     let final_path = output_path(input, cfg);
 
-    // Early output-exists check (cheap; avoids wasted CPU).
-    if final_path.exists() && !cfg.overwrite {
+    // Early output-exists check (cheap; avoids wasted CPU). Without a
+    // publish_dir this also covers the historical overwrite=false skip.
+    if publish::destination_blocked(&final_path, cfg)? {
         return Err(ConvertError::OutputExists);
     }
 
@@ -538,11 +678,15 @@ fn run_legacy(
     }
 
     let out_name = paths::output_stem(input);
-    let built = cbz::build_cbz(&staging, &cfg.output_dir, &out_name, cfg.overwrite);
+    let staged = match cbz::stage_cbz(&staging, &cfg.output_dir, &out_name) {
+        Ok(s) => s,
+        Err(e) => {
+            cleanup(false);
+            return Err(e);
+        }
+    };
     cleanup(false);
-    let final_path = built?;
-
-    Ok(vec![VolumeOutcome::Built(final_path, pages)])
+    finalize(vec![BuiltVolume { staged, pages }], cfg)
 }
 
 /// Walk the raw extracted tree and produce the staged tree that becomes the
@@ -636,9 +780,12 @@ fn dry_run(
 
     let out = if cfg.split_volumes && cfg.series_subdir {
         let series = resolve_series_for_dry_run(outer_stem);
-        cfg.output_dir.join(&series).join(format!("{series}.cbz"))
+        mapped_output(
+            cfg.output_dir.join(&series).join(format!("{series}.cbz")),
+            cfg,
+        )
     } else {
-        cfg.output_dir.join(paths::output_stem(input))
+        mapped_output(cfg.output_dir.join(paths::output_stem(input)), cfg)
     };
     info!(
         "dry_run input={} entries={} images={} output={}",
@@ -656,4 +803,253 @@ fn resolve_series_for_dry_run(outer_stem: &str) -> String {
         return paths::sanitize_filename(&candidate);
     }
     paths::sanitize_filename(outer_stem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_cfg(output_dir: PathBuf, publish_dir: Option<PathBuf>) -> MangaConfig {
+        MangaConfig {
+            watch_dirs: vec![PathBuf::from("/nonexistent/watch")],
+            output_dir,
+            unknown_dir: PathBuf::from("/nonexistent/unknown"),
+            work_dir: PathBuf::from("/nonexistent/work"),
+            publish_dir,
+            ..MangaConfig::default()
+        }
+    }
+
+    fn read(path: &Path) -> Vec<u8> {
+        fs::read(path).unwrap()
+    }
+
+    fn staged_volumes(dir: &Path, names: &[&str]) -> Vec<BuiltVolume> {
+        let src = dir.join("src");
+        fs::create_dir_all(&src).unwrap();
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                fs::write(src.join(format!("{i}.txt")), format!("page {i}")).unwrap();
+                let staged = cbz::stage_cbz(&src, &dir.join("out"), name).expect("stage_cbz works");
+                BuiltVolume { staged, pages: 1 }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn publish_success_moves_outputs_to_publish_dir() {
+        let work = tempfile::tempdir().unwrap();
+        let out = work.path().join("out");
+        let pub_dir = work.path().join("published");
+        let cfg = test_cfg(out.clone(), Some(pub_dir.clone()));
+
+        let built = staged_volumes(work.path(), &["Series v1.cbz", "Series v2.cbz"]);
+        let temp_paths: Vec<PathBuf> = built
+            .iter()
+            .map(|b| b.staged.temp_path().to_path_buf())
+            .collect();
+        let final_paths: Vec<PathBuf> = built
+            .iter()
+            .map(|b| b.staged.final_path().to_path_buf())
+            .collect();
+        for t in &temp_paths {
+            assert!(t.exists(), "staged temp must exist before finalize");
+        }
+
+        let outcomes = finalize(built, &cfg).unwrap();
+        let published: Vec<PathBuf> = outcomes
+            .iter()
+            .filter_map(|o| match o {
+                VolumeOutcome::Built(p, _) => Some(p.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            published,
+            vec![pub_dir.join("Series v1.cbz"), pub_dir.join("Series v2.cbz")]
+        );
+        for p in &published {
+            assert!(p.exists());
+        }
+        for t in &temp_paths {
+            assert!(!t.exists(), "staged temp must be removed");
+        }
+        for p in &final_paths {
+            assert!(!p.exists(), "output copy must be unlinked after publishing");
+        }
+        // No hidden temps may remain in the output dir.
+        let leftovers: Vec<_> = out
+            .read_dir()
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with(".mop-manga-tmp") || n.starts_with(".mop-manga-pub")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temps: {leftovers:?}");
+    }
+
+    #[test]
+    fn publish_collision_keeps_existing_outputs_and_library_copies() {
+        let work = tempfile::tempdir().unwrap();
+        let out = work.path().join("out");
+        let pub_dir = work.path().join("published");
+        let cfg = test_cfg(out.clone(), Some(pub_dir.clone()));
+        let cfg = MangaConfig {
+            overwrite: true,
+            ..cfg
+        };
+
+        // Old CBZ files produced by an earlier run.
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("Series v1.cbz"), b"old output v1").unwrap();
+        fs::write(out.join("Series v2.cbz"), b"old output v2").unwrap();
+        // Library already has volume two from that earlier run.
+        let lib_v2 = pub_dir.join("Series v2.cbz");
+        fs::create_dir_all(pub_dir.join("Series v1.cbz").parent().unwrap()).unwrap();
+        fs::write(&lib_v2, b"old library v2").unwrap();
+
+        // This job freshly converted both volumes (new content staged).
+        let built = staged_volumes(work.path(), &["Series v1.cbz", "Series v2.cbz"]);
+
+        let err = finalize(built, &cfg).unwrap_err();
+        assert!(matches!(err, ConvertError::OutputExists));
+        // Old outputs survive untouched.
+        assert_eq!(read(&out.join("Series v1.cbz")), b"old output v1");
+        assert_eq!(read(&out.join("Series v2.cbz")), b"old output v2");
+        // Existing library copy untouched.
+        assert_eq!(read(&lib_v2), b"old library v2");
+        assert!(!pub_dir.join("Series v1.cbz").exists());
+    }
+
+    #[test]
+    fn staging_never_touches_final_names_until_all_volumes_ready() {
+        let work = tempfile::tempdir().unwrap();
+        let out = work.path().join("out");
+
+        // Existing outputs from a previous run.
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("Series v1.cbz"), b"previous v1").unwrap();
+        fs::write(out.join("Series v2.cbz"), b"previous v2").unwrap();
+
+        // All volumes of the new job are staged to hidden temp files only.
+        let built = staged_volumes(work.path(), &["Series v1.cbz", "Series v2.cbz"]);
+        for b in &built {
+            assert!(b.staged.temp_path().exists());
+        }
+        // No final output name has been touched yet, so a failure of a later
+        // volume (represented by simply discarding the staged work, exactly as
+        // run() does on a build error) leaves the old outputs intact.
+        assert_eq!(read(&out.join("Series v1.cbz")), b"previous v1");
+        assert_eq!(read(&out.join("Series v2.cbz")), b"previous v2");
+
+        discard_staged(&built);
+        assert_eq!(read(&out.join("Series v1.cbz")), b"previous v1");
+        assert_eq!(read(&out.join("Series v2.cbz")), b"previous v2");
+        assert!(
+            out.read_dir().unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".mop-manga-tmp")),
+            "discard must remove every staged temp"
+        );
+    }
+
+    #[test]
+    fn overwrite_commit_failure_rolls_back_replacing_old_outputs() {
+        let work = tempfile::tempdir().unwrap();
+        let out = work.path().join("out");
+        let cfg = test_cfg(out.clone(), None);
+        let cfg = MangaConfig {
+            overwrite: true,
+            ..cfg
+        };
+
+        // Old outputs from a previous run.
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("Series v1.cbz"), b"previous v1").unwrap();
+
+        let built = staged_volumes(work.path(), &["Series v1.cbz", "Series v2.cbz"]);
+
+        // Force the activation of volume two to fail deterministically by
+        // removing its destination directory after staging.
+        let v2_out = out.join("Series v2.cbz");
+        fs::create_dir_all(v2_out.parent().unwrap()).unwrap();
+        // No v2 file exists yet (staging only wrote a hidden temp).
+
+        // Simulate a failure between volume activations: v2's temp lives in
+        // `out`, whose parent is fine, so instead remove the staged temp to
+        // mimic a vanished source of truth is not activation... We instead
+        // call finalize normally and let v2 activate fine; to model a late
+        // failure we remove v2's staged temp *before* finalize so activation
+        // errors with NotFound.
+        let vols = built;
+        vols[1].staged.discard();
+        let err = finalize(vols, &cfg).unwrap_err();
+        assert!(err.to_string().contains("No such file") || matches!(err, ConvertError::Io(_)));
+        // v1 was activated over the old file, then rolled back on v2's failure.
+        assert_eq!(read(&out.join("Series v1.cbz")), b"previous v1");
+        assert!(!out.join("Series v2.cbz").exists());
+    }
+
+    #[test]
+    fn effective_output_maps_to_publish_dir_when_configured() {
+        let work = tempfile::tempdir().unwrap();
+        let out = work.path().join("out");
+        let pub_dir = work.path().join("published");
+        let cfg = test_cfg(out.clone(), Some(pub_dir.clone()));
+
+        let input = work.path().join("Example Volume 01.zip");
+        fs::write(&input, b"not read by path mapping").unwrap();
+        assert_eq!(
+            effective_output_path(&input, &cfg),
+            pub_dir.join("Example Volume 01.cbz")
+        );
+
+        // Without a publish_dir the plain output path is reported.
+        let plain = test_cfg(out.clone(), None);
+        assert_eq!(
+            effective_output_path(&input, &plain),
+            out.join("Example Volume 01.cbz")
+        );
+    }
+
+    #[test]
+    fn legacy_destination_blocked_honours_publish_dest_and_overwrite() {
+        let work = tempfile::tempdir().unwrap();
+        let out = work.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        let output_cbz = out.join("Example.cbz");
+        fs::write(&output_cbz, b"existing").unwrap();
+
+        // Without publish_dir, overwrite=false blocks on the existing output...
+        let plain = test_cfg(out.clone(), None);
+        assert!(publish::destination_blocked(&output_cbz, &plain).unwrap());
+        // ...and overwrite=true unblocks it.
+        let overwrite = MangaConfig {
+            overwrite: true,
+            ..plain
+        };
+        assert!(!publish::destination_blocked(&output_cbz, &overwrite).unwrap());
+
+        // With publish_dir the publish destination is authoritative: a present
+        // output copy does not block, an occupied publish destination does.
+        let pub_dir = work.path().join("published");
+        let pub_cfg = test_cfg(out.clone(), Some(pub_dir.clone()));
+        assert!(!publish::destination_blocked(&output_cbz, &pub_cfg).unwrap());
+        fs::create_dir_all(&pub_dir).unwrap();
+        fs::write(pub_dir.join("Example.cbz"), b"library copy").unwrap();
+        assert!(publish::destination_blocked(&output_cbz, &pub_cfg).unwrap());
+
+        // Even with overwrite=true an existing publish destination still blocks.
+        let pub_cfg_over = MangaConfig {
+            overwrite: true,
+            ..pub_cfg
+        };
+        assert!(publish::destination_blocked(&output_cbz, &pub_cfg_over).unwrap());
+    }
 }

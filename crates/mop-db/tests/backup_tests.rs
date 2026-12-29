@@ -1,5 +1,5 @@
 use chrono::Utc;
-use mop_core::config::Config;
+use mop_core::config::{Config, WebhookConfig};
 use mop_core::models::plugin::{PluginRecord, PluginState};
 use mop_db::backup::*;
 use mop_db::migration::run_migrations;
@@ -263,4 +263,43 @@ async fn test_schema_mismatch_rejection() {
         err_msg.contains("Incompatible backup schema version"),
         "Error message should mention incompatible schema version, got: {err_msg}"
     );
+}
+
+#[test]
+fn test_mask_config_secrets_redacts_webhook_fields() {
+    let mut config = Config::default();
+    config.notifications.webhook = Some(WebhookConfig {
+        endpoint: "https://ntfy.example.com/topic?token=hunter2".to_string(),
+        topic: Some("top-secret-topic".to_string()),
+        bearer_env: Some("MOP_NOTIFY_TOKEN".to_string()),
+        bearer_file: Some("/etc/mop/secrets/ntfy-token".into()),
+    });
+
+    let masked = mask_config_secrets(&config);
+
+    assert!(
+        !masked.contains("ntfy.example.com"),
+        "endpoint URL must be redacted"
+    );
+    assert!(
+        !masked.contains("top-secret-topic"),
+        "topic must be redacted"
+    );
+    assert!(
+        !masked.contains("MOP_NOTIFY_TOKEN"),
+        "bearer_env reference must be redacted"
+    );
+    assert!(
+        !masked.contains("/etc/mop/secrets"),
+        "bearer_file path must be redacted"
+    );
+    assert!(masked.contains("***"), "masked marker expected");
+}
+
+#[test]
+fn test_mask_config_secrets_keeps_regular_config() {
+    let config = Config::default();
+    let masked = mask_config_secrets(&config);
+    assert!(masked.contains("bind"));
+    assert!(!masked.contains("MOP_NOTIFY_TOKEN"));
 }

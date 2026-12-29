@@ -9,6 +9,15 @@ export interface PluginPermission {
   granted_at: string;
 }
 
+export interface PluginRuntimeStatus {
+  watching?: boolean;
+  watched_dirs?: number;
+  last_event_at?: string | null;
+  files_processed?: number;
+  started_at?: string;
+  error?: string | null;
+}
+
 export interface PluginItem {
   id: string;
   name: string;
@@ -21,6 +30,8 @@ export interface PluginItem {
   manifest_json?: string;
   permissions?: PluginPermission[];
   applied_settings?: Record<string, any>;
+  runtime_status?: PluginRuntimeStatus | null;
+  runtime_status_error?: string | null;
 }
 
 export interface SettingsDiffItem {

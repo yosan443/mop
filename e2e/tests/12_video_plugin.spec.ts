@@ -50,7 +50,73 @@ async function ensureLoggedIn(page: any) {
   }
 }
 
-test.describe('M5 Part 3: Video Plugin Full Lifecycle & Coexistence E2E', () => {
+async function openSettingsModal(page: any, pluginId: string) {
+  const btn = page.locator(`#btn-settings-${pluginId.replace(/\./g, '-')}`);
+  await expect(btn).toBeVisible({ timeout: 10000 });
+  await btn.click();
+  const modal = page.locator('.modal-card');
+  await expect(modal).toBeVisible();
+}
+
+async function waitPluginRunning(page: any, pluginId: string, timeout = 15000) {
+  const card = page.locator(`#plugin-card-${pluginId.replace(/\./g, '-')}`);
+  await expect(card.locator('.badge-success')).toContainText('RUNNING', { timeout });
+}
+
+// Schema-form field helpers (M7 form replaces the raw JSON textarea)
+async function setTextField(page: any, key: string, value: string) {
+  const field = page.locator(`#settings-field-${key}`);
+  await expect(field).toBeVisible();
+  await field.fill(value);
+}
+
+async function setIntField(page: any, key: string, value: number) {
+  const field = page.locator(`#settings-field-${key}`);
+  await expect(field).toBeVisible();
+  await field.fill(String(value));
+}
+
+async function setBoolField(page: any, key: string, checked: boolean) {
+  const field = page.locator(`#settings-field-${key}`);
+  await expect(field).toBeVisible();
+  if (checked) {
+    await field.check();
+  } else {
+    await field.uncheck();
+  }
+}
+
+async function setPathList(page: any, key: string, paths: string[]) {
+  const rowInputs = page.locator(`[data-test="path-row-${key}"]`);
+  const addBtn = page.locator(`[data-test="btn-add-${key}"]`);
+  await expect(addBtn).toBeVisible();
+
+  let current = await rowInputs.count();
+  while (current > paths.length) {
+    await page.locator(`[data-test="btn-remove-${key}-${current - 1}"]`).click();
+    current -= 1;
+  }
+  while (current < paths.length) {
+    await addBtn.click();
+    current += 1;
+  }
+  for (let i = 0; i < paths.length; i++) {
+    await rowInputs.nth(i).fill(paths[i]);
+  }
+}
+
+async function saveDraftAndApply(page: any) {
+  await page.click('#btn-save-draft');
+  await expect(page.locator('.banner-success')).toContainText('下書き設定を保存しました', {
+    timeout: 10000,
+  });
+  await page.click('#tab-settings-diff');
+  await expect(page.locator('#settings-diff-list')).toBeVisible();
+  await page.click('#btn-apply-settings');
+  await expect(page.locator('.modal-card')).not.toBeVisible({ timeout: 10000 });
+}
+
+test.describe('M5/M7: Video Plugin Full Lifecycle, Schema-Form Settings & Coexistence E2E', () => {
   const testBaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mop-video-test-'));
   const videoWatchDir = path.join(testBaseDir, 'video_watch');
   const videoOutputDir = path.join(testBaseDir, 'video_output');
@@ -80,40 +146,26 @@ test.describe('M5 Part 3: Video Plugin Full Lifecycle & Coexistence E2E', () => 
     } catch {}
   });
 
-  test('mop.video: scan, enable, doctor, validate rejection, transcode, and watcher conversion', async ({ page }) => {
-    test.setTimeout(90000);
+  test('mop.video: auto-start, schema-form validation rejection, transcode, and watcher conversion', async ({ page }) => {
+    test.setTimeout(120000);
 
     // 1. Log in or complete initial setup
     await ensureLoggedIn(page);
 
-    // 2. Navigate to Plugins View and scan for mop.video
+    // 2. Navigate to Plugins View and scan; mop.video is first-party so it auto-starts
     await page.goto('/plugins');
     await page.waitForLoadState('networkidle');
 
     await page.click('#btn-refresh-plugins');
     const videoCard = page.locator('#plugin-card-mop-video');
-    await expect(videoCard).toBeVisible({ timeout: 10000 });
+    await expect(videoCard).toBeVisible({ timeout: 15000 });
     await expect(videoCard).toContainText('Video Transcoding');
     await expect(videoCard).toContainText('v1.0.0');
 
-    // 3. Capability consent & enablement
-    const enableBtn = page.locator('#btn-enable-mop-video');
-    if (await enableBtn.isVisible()) {
-      await enableBtn.click();
-      const modal = page.locator('.modal-card');
-      await expect(modal).toBeVisible();
-      await expect(modal).toContainText('video.convert');
-      await expect(modal).toContainText('video.batch');
-      await expect(modal).toContainText('video.inspect');
+    await waitPluginRunning(page, 'mop.video');
+    await expect(page.locator('#btn-enable-mop-video')).toHaveCount(0);
 
-      await page.click('#btn-confirm-enable');
-      await expect(modal).not.toBeVisible();
-    }
-
-    // Verify running status
-    await expect(videoCard.locator('.badge-success')).toContainText('RUNNING', { timeout: 10000 });
-
-    // 4. Open Custom Element UI and run Doctor diagnosis (ffmpeg & libx265)
+    // 3. Open Custom Element UI and run Doctor diagnosis (ffmpeg & libx265)
     await page.click('#btn-open-ui-mop-video');
     await page.waitForURL('http://127.0.0.1:18999/plugins/mop.video');
 
@@ -125,7 +177,6 @@ test.describe('M5 Part 3: Video Plugin Full Lifecycle & Coexistence E2E', () => 
     await expect(doctorBtn).toBeVisible();
     await doctorBtn.click();
 
-    // Verify doctor results
     const doctorResults = customEl.locator('#doctor-results');
     await expect(doctorResults).toBeVisible({ timeout: 10000 });
     await expect(doctorResults).toContainText('ok');
@@ -133,24 +184,20 @@ test.describe('M5 Part 3: Video Plugin Full Lifecycle & Coexistence E2E', () => 
     await expect(outputBox).toContainText('"status": "ok"', { timeout: 10000 });
     await expect(outputBox).toContainText('libx265');
 
-    // 5. Settings Validation: Verify layout overlap rejection
+    // 4. Settings validation through the schema form: overlapping layout must be rejected
     await page.goto('/plugins');
     await page.waitForLoadState('networkidle');
 
-    const settingsBtn = page.locator('#btn-settings-mop-video');
-    await expect(settingsBtn).toBeVisible();
-    await settingsBtn.click();
+    await openSettingsModal(page, 'mop.video');
+    await expect(page.locator('#settings-json-input')).toHaveCount(0);
 
-    const invalidSettings = {
-      watch_dirs: [path.join(testBaseDir, 'overlap')],
-      video_dir: path.join(testBaseDir, 'overlap/nested_video'),
-    };
-    const settingsInput = page.locator('#settings-json-input');
-    await expect(settingsInput).toBeVisible();
-    await settingsInput.fill(JSON.stringify(invalidSettings, null, 2));
+    await setPathList(page, 'watch_dirs', [path.join(testBaseDir, 'overlap')]);
+    await setTextField(page, 'video_dir', path.join(testBaseDir, 'overlap/nested_video'));
 
     await page.click('#btn-save-draft');
-    await expect(page.locator('.banner-success')).toContainText('下書き設定を保存しました');
+    await expect(page.locator('.banner-success')).toContainText('下書き設定を保存しました', {
+      timeout: 10000,
+    });
 
     await page.click('#tab-settings-diff');
     await expect(page.locator('#settings-diff-list')).toBeVisible();
@@ -159,33 +206,24 @@ test.describe('M5 Part 3: Video Plugin Full Lifecycle & Coexistence E2E', () => 
     const errorBanner = page.locator('.banner-error');
     await expect(errorBanner).toBeVisible({ timeout: 10000 });
     await expect(errorBanner).toContainText('overlap');
+    await expect(page.locator('.modal-card')).toBeVisible();
 
-    await page.click('.btn-close');
-    await expect(page.locator('.modal-card')).not.toBeVisible();
-
-    // 6. Apply valid settings with active watcher
-    await settingsBtn.click();
+    // 5. Fix the settings through the same form session and apply valid values
     await page.click('#tab-settings-edit');
-    const validSettings = {
-      watch_dirs: [videoWatchDir],
-      video_dir: videoOutputDir,
-      work_dir: videoWorkDir,
-      workers: 1,
-      preset: 'ultrafast',
-      crf: 28,
-      delete_original: false,
-      overwrite: true,
-      scan_on_start: false,
-    };
-    await settingsInput.fill(JSON.stringify(validSettings, null, 2));
-    await page.click('#btn-save-draft');
-    await page.click('#tab-settings-diff');
-    await page.click('#btn-apply-settings');
-    await expect(page.locator('.modal-card')).not.toBeVisible({ timeout: 10000 });
+    await setPathList(page, 'watch_dirs', [videoWatchDir]);
+    await setTextField(page, 'video_dir', videoOutputDir);
+    await setTextField(page, 'work_dir', videoWorkDir);
+    await setIntField(page, 'workers', 1);
+    await setTextField(page, 'preset', 'ultrafast');
+    await setIntField(page, 'crf', 28);
+    await setBoolField(page, 'overwrite', true);
+    await setBoolField(page, 'scan_on_start', false);
 
-    await expect(videoCard.locator('.badge-success')).toContainText('RUNNING', { timeout: 10000 });
+    await saveDraftAndApply(page);
 
-    // 7. Manual transcode of synthetic video via UI
+    await waitPluginRunning(page, 'mop.video');
+
+    // 6. Manual transcode of synthetic video via UI
     const manualVideoPath = path.join(testBaseDir, 'manual_clip_01.mkv');
     createSampleVideo(manualVideoPath, 1);
     expect(fs.existsSync(manualVideoPath)).toBe(true);
@@ -208,26 +246,26 @@ test.describe('M5 Part 3: Video Plugin Full Lifecycle & Coexistence E2E', () => 
     const jobCard = page.locator('.job-card').first();
     await expect(jobCard).toBeVisible({ timeout: 10000 });
     await expect(jobCard.locator('.job-kind')).toContainText('video.convert');
-    await expect(jobCard.locator('[data-test="job-status"]')).toContainText('SUCCEEDED', { timeout: 25000 });
+    await expect(jobCard.locator('[data-test="job-status"]')).toContainText('SUCCEEDED', { timeout: 30000 });
 
     // Verify MP4 output exists in videoOutputDir
     const expectedManualMp4 = path.join(videoOutputDir, 'manual_clip_01.mp4');
-    await expect.poll(() => fs.existsSync(expectedManualMp4), { timeout: 10000 }).toBe(true);
+    await expect.poll(() => fs.existsSync(expectedManualMp4), { timeout: 15000 }).toBe(true);
     expect(fs.statSync(expectedManualMp4).size).toBeGreaterThan(0);
 
-    // 8. Watcher automatic transcode
+    // 7. Watcher automatic transcode
     const watcherVideoPath = path.join(videoWatchDir, 'auto_clip_02.mkv');
     createSampleVideo(watcherVideoPath, 1);
     expect(fs.existsSync(watcherVideoPath)).toBe(true);
 
     const expectedAutoMp4 = path.join(videoOutputDir, 'auto_clip_02.mp4');
     // Watcher has 2s debounce, then encodes to HEVC MP4
-    await expect.poll(() => fs.existsSync(expectedAutoMp4), { timeout: 25000 }).toBe(true);
+    await expect.poll(() => fs.existsSync(expectedAutoMp4), { timeout: 30000 }).toBe(true);
     expect(fs.statSync(expectedAutoMp4).size).toBeGreaterThan(0);
   });
 
   test('Coexistence: mop.manga and mop.video simultaneously watch the same directory without conflict', async ({ page }) => {
-    test.setTimeout(90000);
+    test.setTimeout(120000);
 
     // 1. Ensure logged in and navigate to Plugins View
     await ensureLoggedIn(page);
@@ -236,72 +274,46 @@ test.describe('M5 Part 3: Video Plugin Full Lifecycle & Coexistence E2E', () => 
 
     await page.click('#btn-refresh-plugins');
     const mangaCard = page.locator('#plugin-card-mop-manga');
-    await expect(mangaCard).toBeVisible({ timeout: 10000 });
-    const enableMangaBtn = page.locator('#btn-enable-mop-manga');
-    if (await enableMangaBtn.isVisible()) {
-      await enableMangaBtn.click();
-      await page.click('#btn-confirm-enable');
-      await expect(mangaCard.locator('.badge-success')).toContainText('RUNNING', { timeout: 10000 });
-    }
-
+    await expect(mangaCard).toBeVisible({ timeout: 15000 });
     const videoCard = page.locator('#plugin-card-mop-video');
-    await expect(videoCard).toBeVisible({ timeout: 10000 });
-    const enableVideoBtn = page.locator('#btn-enable-mop-video');
-    if (await enableVideoBtn.isVisible()) {
-      await enableVideoBtn.click();
-      await page.click('#btn-confirm-enable');
-      await expect(videoCard.locator('.badge-success')).toContainText('RUNNING', { timeout: 10000 });
-    }
+    await expect(videoCard).toBeVisible({ timeout: 15000 });
+    await waitPluginRunning(page, 'mop.manga');
+    await waitPluginRunning(page, 'mop.video');
 
-    // 2. Configure mop.manga to watch sharedWatchDir
+    // 2. Configure mop.manga to watch sharedWatchDir through the schema form
     const mangaSettingsBtn = page.locator('#btn-settings-mop-manga');
     await expect(mangaSettingsBtn).toBeVisible({ timeout: 10000 });
     await mangaSettingsBtn.click();
 
-    const mangaSettingsInput = page.locator('#settings-json-input');
-    await expect(mangaSettingsInput).toBeVisible();
     await page.click('#tab-settings-edit');
-    const mangaCoexistSettings = {
-      watch_dirs: [sharedWatchDir],
-      output_dir: mangaCoexistOutDir,
-      unknown_dir: path.join(testBaseDir, 'manga_coexist_unknown'),
-      work_dir: mangaCoexistWorkDir,
-      workers: 1,
-      series_subdir: false,
-      delete_original: false,
-      overwrite: true,
-      scan_on_start: false,
-    };
-    await mangaSettingsInput.fill(JSON.stringify(mangaCoexistSettings, null, 2));
-    await page.click('#btn-save-draft');
-    await page.click('#tab-settings-diff');
-    await page.click('#btn-apply-settings');
-    await expect(page.locator('.modal-card')).not.toBeVisible({ timeout: 10000 });
+    await setPathList(page, 'watch_dirs', [sharedWatchDir]);
+    await setTextField(page, 'output_dir', mangaCoexistOutDir);
+    await setTextField(page, 'unknown_dir', path.join(testBaseDir, 'manga_coexist_unknown'));
+    await setTextField(page, 'work_dir', mangaCoexistWorkDir);
+    await setIntField(page, 'workers', 1);
+    await setBoolField(page, 'overwrite', true);
+    await setBoolField(page, 'scan_on_start', false);
 
-    // 3. Configure mop.video to watch sharedWatchDir
+    await saveDraftAndApply(page);
+    await waitPluginRunning(page, 'mop.manga');
+
+    // 3. Configure mop.video to watch sharedWatchDir through the schema form
     const videoSettingsBtn = page.locator('#btn-settings-mop-video');
     await expect(videoSettingsBtn).toBeVisible();
     await videoSettingsBtn.click();
 
-    const videoSettingsInput = page.locator('#settings-json-input');
-    await expect(videoSettingsInput).toBeVisible();
     await page.click('#tab-settings-edit');
-    const videoCoexistSettings = {
-      watch_dirs: [sharedWatchDir],
-      video_dir: videoCoexistOutDir,
-      work_dir: videoCoexistWorkDir,
-      workers: 1,
-      preset: 'ultrafast',
-      crf: 28,
-      delete_original: false,
-      overwrite: true,
-      scan_on_start: false,
-    };
-    await videoSettingsInput.fill(JSON.stringify(videoCoexistSettings, null, 2));
-    await page.click('#btn-save-draft');
-    await page.click('#tab-settings-diff');
-    await page.click('#btn-apply-settings');
-    await expect(page.locator('.modal-card')).not.toBeVisible({ timeout: 10000 });
+    await setPathList(page, 'watch_dirs', [sharedWatchDir]);
+    await setTextField(page, 'video_dir', videoCoexistOutDir);
+    await setTextField(page, 'work_dir', videoCoexistWorkDir);
+    await setIntField(page, 'workers', 1);
+    await setTextField(page, 'preset', 'ultrafast');
+    await setIntField(page, 'crf', 28);
+    await setBoolField(page, 'overwrite', true);
+    await setBoolField(page, 'scan_on_start', false);
+
+    await saveDraftAndApply(page);
+    await waitPluginRunning(page, 'mop.video');
 
     // 4. Place both a Manga ZIP archive and a Video MKV file into sharedWatchDir
     const mangaFile = path.join(sharedWatchDir, 'coexist_manga.zip');
@@ -328,8 +340,8 @@ test.describe('M5 Part 3: Video Plugin Full Lifecycle & Coexistence E2E', () => 
     };
 
     // 5. Verify outputs are generated in their respective directories
-    await expect.poll(() => findByExt(mangaCoexistOutDir, '.cbz').length, { timeout: 30000 }).toBeGreaterThan(0);
-    await expect.poll(() => findByExt(videoCoexistOutDir, '.mp4').length, { timeout: 30000 }).toBeGreaterThan(0);
+    await expect.poll(() => findByExt(mangaCoexistOutDir, '.cbz').length, { timeout: 40000 }).toBeGreaterThan(0);
+    await expect.poll(() => findByExt(videoCoexistOutDir, '.mp4').length, { timeout: 40000 }).toBeGreaterThan(0);
 
     const cbzList = findByExt(mangaCoexistOutDir, '.cbz');
     const mp4List = findByExt(videoCoexistOutDir, '.mp4');

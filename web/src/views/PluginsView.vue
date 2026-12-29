@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useAuthStore } from '../stores/auth';
-import { usePluginStore, PluginItem } from '../stores/plugins';
+import { usePluginStore, PluginItem, PluginRuntimeStatus } from '../stores/plugins';
 import PluginSettingsModal from '../components/PluginSettingsModal.vue';
 import PluginCapabilityModal from '../components/PluginCapabilityModal.vue';
 
@@ -19,8 +19,24 @@ const enableLoading = ref(false);
 
 const actionBanner = ref<{ type: 'success' | 'error'; text: string } | null>(null);
 
+let pollTimer: number | undefined;
+
 onMounted(() => {
   pluginStore.fetchPlugins();
+  // Bounded polling of the read-only GET /plugins list so status cards stay
+  // fresh without touching POST actions or the action rate limiter.
+  pollTimer = window.setInterval(() => {
+    if (!document.hidden && !pluginStore.loading) {
+      void pluginStore.fetchPlugins();
+    }
+  }, 5000);
+});
+
+onBeforeUnmount(() => {
+  if (pollTimer !== undefined) {
+    window.clearInterval(pollTimer);
+    pollTimer = undefined;
+  }
 });
 
 function hasUi(plugin: PluginItem): boolean {
@@ -95,6 +111,50 @@ function getStatusBadgeClass(state: string) {
     default:
       return 'badge-neutral';
   }
+}
+
+// --- Runtime status card helpers (runtime_status from SDK `status` RPC) ---
+
+function runtimeDirs(status?: PluginRuntimeStatus | null): number {
+  if (!status) return 0;
+  const v = status.watched_dirs;
+  if (typeof v === 'number') return Math.max(0, Math.floor(v));
+  return 0;
+}
+
+function unsupportedRpcError(message?: string | null): boolean {
+  if (!message) return true;
+  return /method not found|method_not_found|-32601|unsupported/i.test(message);
+}
+
+function runtimeSectionVisible(plugin: PluginItem): boolean {
+  return !!(plugin.runtime_status || plugin.runtime_status_error);
+}
+
+function runtimeHasData(status: PluginRuntimeStatus): boolean {
+  if (typeof status.watching === 'boolean') return true;
+  if (runtimeDirs(status) > 0) return true;
+  if (typeof status.last_event_at === 'string' && status.last_event_at) return true;
+  if (typeof status.files_processed === 'number') return true;
+  if (typeof status.started_at === 'string' && status.started_at) return true;
+  if (status.error && !unsupportedRpcError(status.error)) return true;
+  return false;
+}
+
+function statusWatchingText(status: PluginRuntimeStatus): string {
+  const dirs = runtimeDirs(status);
+  if (dirs > 0) {
+    return `監視中: ${dirs} ディレクトリ`;
+  }
+  return status.watching === true ? '監視中 (ディレクトリ未登録)' : '監視停止中';
+}
+
+function showRuntimeWatching(status: PluginRuntimeStatus): boolean {
+  return typeof status.watching === 'boolean' || runtimeDirs(status) > 0;
+}
+
+function utcText(ts?: string | null): string {
+  return typeof ts === 'string' && ts ? ts : '';
 }
 </script>
 
@@ -188,6 +248,68 @@ function getStatusBadgeClass(state: string) {
                 >
                   {{ perm.capability }}: {{ perm.value_json }}
                 </span>
+              </div>
+            </div>
+
+            <!-- Runtime status card (optional; driven by runtime_status) -->
+            <div
+              v-if="runtimeSectionVisible(plugin)"
+              class="runtime-status"
+              data-test="runtime-status"
+            >
+              <div class="runtime-title">稼働状況</div>
+              <template v-if="plugin.runtime_status">
+                <div v-if="runtimeHasData(plugin.runtime_status)" class="runtime-line-group">
+                  <div
+                    v-if="showRuntimeWatching(plugin.runtime_status)"
+                    class="runtime-line"
+                    data-test="runtime-watching"
+                  >
+                    {{ statusWatchingText(plugin.runtime_status) }}
+                  </div>
+                  <div
+                    v-if="utcText(plugin.runtime_status.last_event_at)"
+                    class="runtime-line"
+                    data-test="runtime-last-event"
+                  >
+                    直近イベント (UTC): {{ utcText(plugin.runtime_status.last_event_at) }}
+                  </div>
+                  <div
+                    v-if="typeof plugin.runtime_status.files_processed === 'number'"
+                    class="runtime-line"
+                    data-test="runtime-processed"
+                  >
+                    処理済みファイル: {{ plugin.runtime_status.files_processed }}
+                    <span class="runtime-sub">(プロセス起動後)</span>
+                  </div>
+                  <div
+                    v-if="utcText(plugin.runtime_status.started_at)"
+                    class="runtime-line"
+                    data-test="runtime-started"
+                  >
+                    計測開始 (UTC): {{ utcText(plugin.runtime_status.started_at) }}
+                  </div>
+                  <div
+                    v-if="
+                      plugin.runtime_status.error &&
+                      !unsupportedRpcError(plugin.runtime_status.error)
+                    "
+                    class="runtime-line runtime-error"
+                    data-test="runtime-error"
+                  >
+                    ⚠ {{ plugin.runtime_status.error }}
+                  </div>
+                </div>
+                <div v-else class="runtime-line runtime-muted" data-test="runtime-unavailable">
+                  このプラグインは稼働状況の詳細を提供していません。
+                </div>
+              </template>
+              <div
+                v-else-if="plugin.runtime_status_error"
+                class="runtime-line runtime-warning"
+                data-test="runtime-status-error"
+              >
+                ⚠ 稼働状況を取得できませんでした: {{ plugin.runtime_status_error }}
               </div>
             </div>
           </div>
@@ -439,6 +561,50 @@ function getStatusBadgeClass(state: string) {
   padding: 0.15rem 0.4rem;
   border-radius: 4px;
   color: var(--text-muted);
+}
+
+.runtime-status {
+  margin-top: 0.9rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background-color: rgba(34, 197, 94, 0.05);
+  padding: 0.6rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.runtime-title {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.runtime-line {
+  font-size: 0.78rem;
+  color: var(--text-base);
+  font-family: monospace;
+  word-break: break-all;
+}
+
+.runtime-sub {
+  color: var(--text-muted);
+  font-family: var(--font-sans, sans-serif);
+  font-size: 0.7rem;
+}
+
+.runtime-muted {
+  color: var(--text-muted);
+}
+
+.runtime-warning {
+  color: var(--warning);
+}
+
+.runtime-error {
+  color: var(--danger);
 }
 
 .card-footer {

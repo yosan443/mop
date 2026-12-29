@@ -9,12 +9,28 @@ use ulid::Ulid;
 pub struct JobService {
     pool: SqlitePool,
     job_tx: broadcast::Sender<Job>,
+    outbox_enabled: bool,
 }
 
 impl JobService {
     pub fn new(pool: SqlitePool) -> Self {
         let (job_tx, _) = broadcast::channel(256);
-        Self { pool, job_tx }
+        Self {
+            pool,
+            job_tx,
+            outbox_enabled: false,
+        }
+    }
+
+    /// Enable durable enqueueing into `notification_outbox` when a job reaches
+    /// a terminal state through [`JobService::complete_job`].
+    pub fn with_outbox(mut self, enabled: bool) -> Self {
+        self.outbox_enabled = enabled;
+        self
+    }
+
+    pub fn outbox_enabled(&self) -> bool {
+        self.outbox_enabled
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Job> {
@@ -285,5 +301,103 @@ impl JobService {
             .ok_or_else(|| AppError::NotFound(format!("Job {job_id}")))?;
         let _ = self.job_tx.send(updated.clone());
         Ok(updated)
+    }
+
+    /// Idempotent terminal-state transition used for verified plugin
+    /// `job.finished` notifications.
+    ///
+    /// Transitions the job out of `queued`/`running` into `status` and, when the
+    /// service is configured with an outbox, enqueues a durable notification
+    /// outbox row in the same transaction.
+    ///
+    /// Returns:
+    /// - `Ok(Some(job))` when the job was transitioned (and possibly enqueued),
+    /// - `Ok(None)` when the job was already in a terminal state (duplicate /
+    ///   idempotent no-op, no outbox row added),
+    /// - `Err` for unknown jobs or database failures.
+    ///
+    /// The job result is never altered by later notification delivery failures:
+    /// delivery state lives only in `notification_outbox`.
+    pub async fn complete_job(
+        &self,
+        job_id: &str,
+        status: JobStatus,
+        error: Option<&str>,
+    ) -> Result<Option<Job>, AppError> {
+        if !matches!(
+            status,
+            JobStatus::Succeeded | JobStatus::Failed | JobStatus::Canceled
+        ) {
+            return Err(AppError::Validation(format!(
+                "complete_job requires a terminal status, got '{}'",
+                status.as_str()
+            )));
+        }
+
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+
+        let mut tx = self.pool.begin().await.map_err(|e| {
+            AppError::Database(format!("Failed to begin complete_job transaction: {e}"))
+        })?;
+
+        let res = sqlx::query(
+            "UPDATE jobs SET status = ?, finished_at = ?, error = ? WHERE id = ? AND status IN ('queued', 'running')",
+        )
+        .bind(status.as_str())
+        .bind(&now_str)
+        .bind(error)
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::Database(format!("Failed to complete job {job_id}: {e}")))?;
+
+        if res.rows_affected() == 0 {
+            // Either the job does not exist or it is already terminal. Distinguish
+            // the two so a duplicate finished notification is a silent no-op.
+            let exists: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM jobs WHERE id = ?")
+                .bind(job_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| {
+                    AppError::Database(format!("Failed to check job {job_id} existence: {e}"))
+                })?;
+            tx.commit().await.map_err(|e| {
+                AppError::Database(format!("Failed to commit complete_job transaction: {e}"))
+            })?;
+            return if exists.is_some() {
+                Ok(None)
+            } else {
+                Err(AppError::NotFound(format!("Job {job_id}")))
+            };
+        }
+
+        if self.outbox_enabled {
+            let outbox_id = Ulid::new().to_string();
+            sqlx::query(
+                "INSERT INTO notification_outbox (id, job_id, attempt_count, next_attempt_at, created_at)
+                 VALUES (?, ?, 0, ?, ?)",
+            )
+            .bind(&outbox_id)
+            .bind(job_id)
+            .bind(&now_str)
+            .bind(&now_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                AppError::Database(format!("Failed to enqueue notification for job {job_id}: {e}"))
+            })?;
+        }
+
+        tx.commit().await.map_err(|e| {
+            AppError::Database(format!("Failed to commit complete_job transaction: {e}"))
+        })?;
+
+        let updated = self
+            .get(job_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("Job {job_id}")))?;
+        let _ = self.job_tx.send(updated.clone());
+        Ok(Some(updated))
     }
 }

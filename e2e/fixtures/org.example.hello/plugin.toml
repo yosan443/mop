@@ -1,0 +1,15 @@
+id = "org.example.hello"
+name = "Third-Party Sample Plugin"
+version = "1.0.0"
+api_version = "1"
+description = "E2E fixture: untrusted third-party plugin used to verify the manual consent modal"
+
+[ui]
+entry = "ui/index.js"
+element = "mop-plugin-hello"
+
+[backend]
+exec = "mop-plugin-hello"
+
+[capabilities]
+jobs = ["hello.ping"]

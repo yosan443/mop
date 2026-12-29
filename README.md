@@ -43,6 +43,12 @@ systemd サービスや Docker コンテナの状態監視・ログ閲覧・操�
   - 作業ディレクトリ分離と中断時の自動クリーンアップ
 - **`mop.video`**:
   - FFmpeg / libx265 による HEVC MP4 トランスコードジョブの実行管理
+- **`mop.download`**:
+  - Web UI から HTTP/HTTPS URL を指定してファイルをダウンロード
+  - ストリーミング書き込み + atomic rename、失敗/キャンセル時の部分ファイル削除、サイズ上限・リダイレクト・宛先検証
+- **`mop.torrent`**:
+  - `librqbit` をプロセス内に組み込んだ torrent クライアント
+  - magnet / .torrent URL の追加、一覧・進捗・速度表示、pause / resume / 削除、セッション永続化
 
 ### 6. オンラインバックアップ / オフラインリストア
 - **オンラインバックアップ**: SQLite の `sqlite3_backup` API を利用し、デーモン稼働中・WAL モード中でもロックを起こさず安全にスナップショットを取得。設定 (秘密情報マスク済み)、プラグインメタデータ、SHA-256 チェックサムを `.tar.zst` に圧縮アーカイブ。
@@ -151,6 +157,8 @@ cargo build --release
 - `target/release/mop` (CLI およびサーバー本体)
 - `target/release/mop-plugin-manga` (manga プラグイン)
 - `target/release/mop-plugin-video` (video プラグイン)
+- `target/release/mop-plugin-download` (URL download プラグイン)
+- `target/release/mop-plugin-torrent` (torrent プラグイン)
 
 ---
 
@@ -217,6 +225,8 @@ bash scripts/build-deb.sh
 - `mop_<version>_<arch>.deb`: mop デーモン本体、Web UI、systemd ユニット、Polkit ルール、初期設定
 - `mop-plugin-manga_<version>_<arch>.deb`: manga プラグインバイナリ、UI アセット、専用ユーザー設定
 - `mop-plugin-video_<version>_<arch>.deb`: video プラグインバイナリ、UI アセット、専用ユーザー設定
+- `mop-plugin-download_<version>_<arch>.deb`: download プラグインバイナリ、UI アセット、専用ユーザー設定
+- `mop-plugin-torrent_<version>_<arch>.deb`: torrent プラグインバイナリ、UI アセット、専用ユーザー設定
 
 ### 2. スタンドアロン tarball の作成
 ```bash
@@ -257,6 +267,8 @@ mop はサーバー管理という特権的な領域を扱うため、以下の�
 ├── plugins/
 │   ├── manga/           # mop-plugin-manga (アーカイブ WebP CBZ 変換、ディレクトリ監視)
 │   ├── video/           # mop-plugin-video (FFmpeg HEVC MP4 トランスコード)
+│   ├── download/        # mop-plugin-download (HTTP/HTTPS URL ダウンローダー)
+│   ├── torrent/         # mop-plugin-torrent (librqbit 組み込み torrent クライアント)
 │   ├── common/          # mop-plugin-common (プラグイン間共有クレート: safe_join, アーカイブ処理等)
 │   └── hello/           # サンプルプラグイン
 ├── web/                 # Vue 3 + TypeScript + Vite + Pinia Web フロントエンド

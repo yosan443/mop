@@ -1,0 +1,25 @@
+[package]
+name = "mop-plugin-torrent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+mop-plugin-sdk = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+reqwest = { workspace = true, features = ["stream"] }
+futures-util = { workspace = true }
+url = { workspace = true }
+chrono = { workspace = true }
+ulid = { workspace = true }
+librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }
+
+[dev-dependencies]
+axum = { workspace = true }
+tempfile = { workspace = true }

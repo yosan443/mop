@@ -271,6 +271,115 @@ impl Default for BackupConfig {
     }
 }
 
+/// Job completion webhook notifications (M7 R6).
+///
+/// Notifications are disabled when `webhook` is absent. The bearer token is
+/// never stored in config: it is referenced either by environment variable
+/// name (`bearer_env`) or by a secret file path (`bearer_file`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct NotificationsConfig {
+    #[serde(default)]
+    pub webhook: Option<WebhookConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebhookConfig {
+    /// ntfy-compatible publish endpoint (http/https only, no credentials).
+    pub endpoint: String,
+    /// Optional ntfy topic. Falls back to the host default ("mop") when absent.
+    #[serde(default)]
+    pub topic: Option<String>,
+    /// Name of the environment variable holding the bearer token.
+    #[serde(default)]
+    pub bearer_env: Option<String>,
+    /// Path to a file holding the bearer token (single line, trimmed).
+    #[serde(default)]
+    pub bearer_file: Option<PathBuf>,
+}
+
+impl WebhookConfig {
+    pub fn validate(&self) -> Result<(), AppError> {
+        if self.bearer_env.is_some() && self.bearer_file.is_some() {
+            return Err(AppError::Validation(
+                "notifications.webhook: set at most one of bearer_env or bearer_file".to_string(),
+            ));
+        }
+
+        let parsed = url::Url::parse(&self.endpoint).map_err(|e| {
+            AppError::Validation(format!(
+                "notifications.webhook.endpoint is not a valid URL: {e}"
+            ))
+        })?;
+        match parsed.scheme() {
+            "http" | "https" => {}
+            scheme => {
+                return Err(AppError::Validation(format!(
+                    "notifications.webhook.endpoint must use http or https, got scheme '{scheme}'"
+                )))
+            }
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(AppError::Validation(
+                "notifications.webhook.endpoint must not embed URL credentials".to_string(),
+            ));
+        }
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return Err(AppError::Validation(
+                "notifications.webhook.endpoint must not contain a query string or fragment"
+                    .to_string(),
+            ));
+        }
+
+        if let Some(topic) = &self.topic {
+            if topic.trim().is_empty() {
+                return Err(AppError::Validation(
+                    "notifications.webhook.topic must not be empty".to_string(),
+                ));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Resolve the bearer token from its configured reference (env var or file).
+    /// Returns `Ok(None)` when no bearer source is configured.
+    pub fn resolve_bearer_token(&self) -> Result<Option<String>, AppError> {
+        if let Some(env_name) = &self.bearer_env {
+            let value = std::env::var(env_name).map_err(|_| {
+                AppError::Config(format!(
+                    "notifications.webhook: environment variable '{env_name}' referenced by bearer_env is not set"
+                ))
+            })?;
+            let trimmed = value.trim().to_string();
+            if trimmed.is_empty() {
+                return Err(AppError::Config(format!(
+                    "notifications.webhook: environment variable '{env_name}' referenced by bearer_env is empty"
+                )));
+            }
+            return Ok(Some(trimmed));
+        }
+
+        if let Some(path) = &self.bearer_file {
+            let content = std::fs::read_to_string(path).map_err(|e| {
+                AppError::Config(format!(
+                    "notifications.webhook: failed to read bearer_file {}: {e}",
+                    path.display()
+                ))
+            })?;
+            let trimmed = content.trim().to_string();
+            if trimmed.is_empty() {
+                return Err(AppError::Config(format!(
+                    "notifications.webhook: bearer_file {} is empty",
+                    path.display()
+                )));
+            }
+            return Ok(Some(trimmed));
+        }
+
+        Ok(None)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Config {
     #[serde(default)]
@@ -287,6 +396,8 @@ pub struct Config {
     pub plugins: PluginsConfig,
     #[serde(default)]
     pub backup: BackupConfig,
+    #[serde(default)]
+    pub notifications: NotificationsConfig,
 }
 
 impl Config {
