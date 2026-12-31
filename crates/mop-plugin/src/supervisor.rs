@@ -316,6 +316,7 @@ impl PluginSupervisor {
         let root_owner = self.plugins_root_owner();
 
         let mut discovered = Vec::new();
+        let mut registered_routes = std::collections::HashSet::new();
         // Duplicate IDs across directories are rejected outright: with a
         // matching dir name they would be the same directory, so any repeated
         // ID means an inconsistent/spoofed install tree. Candidates are sorted
@@ -328,6 +329,19 @@ impl PluginSupervisor {
             if is_duplicate {
                 warn!("Duplicate plugin id '{plugin_id}' found in multiple directories; skipping");
                 continue;
+            }
+
+            if let Some(ui) = &cand.manifest.ui {
+                if let Some(conflict) = ui
+                    .routes
+                    .iter()
+                    .find(|route| registered_routes.contains(route.as_str()))
+                {
+                    warn!(
+                        "Plugin '{plugin_id}' declares UI route '{conflict}' already used by another plugin; skipping"
+                    );
+                    continue;
+                }
             }
 
             let trusted = Self::is_host_trusted(plugin_id);
@@ -451,6 +465,12 @@ impl PluginSupervisor {
 
                     let final_rec = self.plugin_repo.find_by_id(plugin_id).await?.unwrap_or(rec);
                     discovered.push(final_rec);
+                }
+            }
+
+            if let Some(ui) = &cand.manifest.ui {
+                for route in &ui.routes {
+                    registered_routes.insert(route.clone());
                 }
             }
         }

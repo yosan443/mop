@@ -25,6 +25,7 @@ use tower_sessions_sqlx_store::SqliteStore;
 use crate::handlers::{
     auth::{get_auth_meta, get_me, login, logout, register, AppState},
     backup::{create_backup_handler, list_backups_handler},
+    config::{apply_host_config, get_host_config, restore_backup_handler, save_host_config},
     events::stream_events,
     health::health_check,
     jobs::{get_job, list_jobs, stream_jobs},
@@ -46,6 +47,15 @@ pub fn create_app(
     config: Config,
     collector: Arc<dyn ResourceCollector>,
 ) -> Router {
+    create_app_with_config_path(pool, config, None, collector)
+}
+
+pub fn create_app_with_config_path(
+    pool: SqlitePool,
+    config: Config,
+    config_path: Option<std::path::PathBuf>,
+    collector: Arc<dyn ResourceCollector>,
+) -> Router {
     let plugin_repo = PluginRepo::new(pool.clone());
     let perms_repo = PluginPermissionsRepo::new(pool.clone());
     let settings_repo = PluginSettingsRepo::new(pool.clone());
@@ -65,7 +75,7 @@ pub fn create_app(
     )
     .with_systemd_transient(config.plugins.use_systemd_transient);
 
-    create_app_with_supervisor(pool, config, collector, plugin_supervisor)
+    create_app_with_supervisor_inner(pool, config, collector, plugin_supervisor, config_path)
 }
 
 pub fn create_app_with_supervisor(
@@ -73,6 +83,16 @@ pub fn create_app_with_supervisor(
     config: Config,
     collector: Arc<dyn ResourceCollector>,
     plugin_supervisor: PluginSupervisor,
+) -> Router {
+    create_app_with_supervisor_inner(pool, config, collector, plugin_supervisor, None)
+}
+
+fn create_app_with_supervisor_inner(
+    pool: SqlitePool,
+    config: Config,
+    collector: Arc<dyn ResourceCollector>,
+    plugin_supervisor: PluginSupervisor,
+    config_path: Option<std::path::PathBuf>,
 ) -> Router {
     let session_store = SqliteStore::new(pool.clone());
     let session_expiry_hours = config.auth.session_hours as i64;
@@ -118,6 +138,7 @@ pub fn create_app_with_supervisor(
         collector,
         job_service,
         plugin_supervisor,
+        config_path,
     };
 
     let api_router = Router::new()
@@ -153,12 +174,16 @@ pub fn create_app_with_supervisor(
         .route("/plugins/{id}/settings/apply", post(apply_plugin_settings))
         .route("/plugins/{id}/rpc", post(proxy_plugin_rpc))
         .route("/plugins/{id}/ui/{*file_path}", get(serve_plugin_ui))
+        // Host configuration API (Admin only + Audit logging)
+        .route("/config", get(get_host_config).put(save_host_config))
+        .route("/config/apply", post(apply_host_config))
         // Backup API (Admin only + Audit logging)
         .route("/backup", post(create_backup_handler))
         .route(
             "/backups",
             get(list_backups_handler).post(create_backup_handler),
         )
+        .route("/restore", post(restore_backup_handler))
         // Events SSE (Viewer+)
         .route("/events/stream", get(stream_events));
 

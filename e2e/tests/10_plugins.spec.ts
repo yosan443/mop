@@ -24,9 +24,10 @@ async function openSettingsModal(page: any, pluginId: string) {
   const btn = page.locator(`#btn-settings-${pluginId.replace(/\./g, '-')}`);
   await expect(btn).toBeVisible({ timeout: 10000 });
   await btn.click();
-  const modal = page.locator('.modal-card');
-  await expect(modal).toBeVisible();
-  return modal;
+  await page.waitForURL(`http://127.0.0.1:18999/plugins/${pluginId}`);
+  const pageRoot = page.locator('#plugin-settings-page');
+  await expect(pageRoot).toBeVisible({ timeout: 10000 });
+  return pageRoot;
 }
 
 async function waitPluginRunning(page: any, pluginId: string, timeout = 15000) {
@@ -35,16 +36,16 @@ async function waitPluginRunning(page: any, pluginId: string, timeout = 15000) {
 }
 
 async function closeModal(page: any) {
-  await page.locator('.btn-close').click();
-  await expect(page.locator('.modal-card')).not.toBeVisible();
+  await page.click('#btn-back-plugins');
+  await page.waitForURL('http://127.0.0.1:18999/plugins');
 }
 
 async function runHelloPing(page: any) {
   await page.click('#btn-open-ui-mop-hello');
-  await page.waitForURL('http://127.0.0.1:18999/plugins/mop.hello');
+  await page.waitForURL('http://127.0.0.1:18999/hello');
   const customEl = page.locator('mop-plugin-hello');
   await expect(customEl).toBeVisible({ timeout: 10000 });
-  await expect(customEl).toContainText('First-party Custom Element Plugin running inside sandbox');
+  await expect(customEl).toContainText('Hello Plugin (mop.hello)');
   await customEl.locator('#btn-ping').click();
   await expect(customEl.locator('#output')).toContainText('Job submitted successfully:', {
     timeout: 10000,
@@ -74,7 +75,7 @@ test.describe('M7 Plugin Lifecycle: Auto-start, Schema Form Settings, and Consen
     const pluginCard = page.locator('#plugin-card-mop-hello');
     await expect(pluginCard).toBeVisible({ timeout: 15000 });
     await expect(pluginCard).toContainText('Hello Plugin');
-    await expect(pluginCard).toContainText('v1.1.3');
+    await expect(pluginCard).toContainText('v1.1.4');
 
     // Auto-start: no consent modal / enable button needed for first-party plugins
     await waitPluginRunning(page, 'mop.hello');
@@ -138,13 +139,13 @@ test.describe('M7 Plugin Lifecycle: Auto-start, Schema Form Settings, and Consen
     await page.click('#tab-settings-diff');
     await expect(page.locator('#settings-diff-list')).toBeVisible();
     await page.click('#btn-apply-settings');
-    await expect(page.locator('.modal-card')).not.toBeVisible({ timeout: 10000 });
+    await page.waitForURL('http://127.0.0.1:18999/plugins', { timeout: 10000 });
 
     // Plugin restarts and is RUNNING again
     await waitPluginRunning(page, 'mop.hello');
 
     // 7. Verify the applied greeting is now used by a fresh job
-    await page.goto('/plugins/mop.hello');
+    await page.goto('/hello');
     await page.waitForLoadState('networkidle');
     const customEl = page.locator('mop-plugin-hello');
     await expect(customEl).toBeVisible({ timeout: 10000 });

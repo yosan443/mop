@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { PluginItem } from '../stores/plugins';
+import AppIcon from './AppIcon.vue';
 
 const props = defineProps<{
   plugin: PluginItem;
@@ -13,81 +14,91 @@ const emit = defineEmits<{
   (e: 'confirm'): void;
 }>();
 
-const capabilities = computed(() => {
+interface Capabilities {
+  filesystem_read?: string[];
+  filesystem_write?: string[];
+  jobs?: string[];
+  resources_read?: string[];
+  resources_action?: string[];
+  network?: boolean | string[];
+}
+
+const capabilities = computed<Capabilities | null>(() => {
   if (!props.plugin.manifest_json) return null;
   try {
-    const m = JSON.parse(props.plugin.manifest_json);
-    return m.capabilities || null;
+    return JSON.parse(props.plugin.manifest_json).capabilities ?? null;
   } catch {
     return null;
   }
 });
+
+function asList(value: unknown): string[] {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.map(String);
+  if (value === true) return ['許可'];
+  return [];
+}
+
+const groups = computed(() => {
+  const cap = capabilities.value;
+  if (!cap) return [];
+  return [
+    { key: 'jobs', label: 'ジョブ実行', items: asList(cap.jobs) },
+    { key: 'resources_read', label: 'リソース閲覧', items: asList(cap.resources_read) },
+    { key: 'resources_action', label: 'リソース操作', items: asList(cap.resources_action) },
+    { key: 'filesystem_read', label: 'ファイル読み取り', items: asList(cap.filesystem_read) },
+    { key: 'filesystem_write', label: 'ファイル書き込み', items: asList(cap.filesystem_write) },
+    { key: 'network', label: 'ネットワーク', items: asList(cap.network) },
+  ].filter((g) => g.items.length > 0);
+});
 </script>
 
 <template>
-  <div v-if="isOpen" class="modal-overlay" @click.self="emit('close')">
-    <div class="modal-card">
+  <div v-if="isOpen" class="modal-overlay" @click.self="emit('close')" role="presentation">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="capability-modal-title">
       <div class="modal-header">
         <div class="title-group">
-          <span class="modal-icon">🛡️</span>
+          <span class="modal-icon"><AppIcon name="shield" :size="20" /></span>
           <div>
-            <h3 class="modal-title">プラグインの有効化と権限承認</h3>
+            <h3 class="modal-title" id="capability-modal-title">プラグインの有効化と権限承認</h3>
             <p class="modal-subtitle">{{ plugin.name }} ({{ plugin.id }})</p>
           </div>
         </div>
-        <button class="btn-close" @click="emit('close')">✕</button>
+        <button class="btn-close" type="button" aria-label="閉じる" @click="emit('close')">
+          <AppIcon name="x" :size="18" />
+        </button>
       </div>
 
       <div class="modal-body">
         <p class="desc-text">
-          このプラグインを有効化すると、以下の権限（Capabilities）が付与され、専用プロセスとして起動されます。
+          有効化すると、以下の権限がこのプラグインに付与されます。内容を確認してから承認してください。
         </p>
 
-        <div class="cap-group">
-          <div class="cap-title">📋 ジョブ実行権限 (Jobs):</div>
-          <div v-if="!capabilities?.jobs?.length" class="cap-empty">なし</div>
-          <ul v-else class="cap-list">
-            <li v-for="job in capabilities.jobs" :key="job" class="cap-item">
-              <span class="cap-badge">job</span>
-              <code>{{ job }}</code>
-            </li>
-          </ul>
-        </div>
+        <div v-if="groups.length === 0" class="cap-empty">要求されている権限はありません。</div>
 
-        <div v-if="capabilities?.systemd_units?.length" class="cap-group">
-          <div class="cap-title">⚙️ Systemd ユニット操作権限:</div>
+        <section v-for="group in groups" :key="group.key" class="cap-group">
+          <h4 class="cap-title">{{ group.label }}</h4>
           <ul class="cap-list">
-            <li v-for="u in capabilities.systemd_units" :key="u" class="cap-item">
-              <span class="cap-badge">systemd</span>
-              <code>{{ u }}</code>
+            <li v-for="item in group.items" :key="item" class="cap-item">
+              <AppIcon name="check" :size="13" />
+              <code>{{ item }}</code>
             </li>
           </ul>
-        </div>
-
-        <div v-if="capabilities?.docker_containers?.length" class="cap-group">
-          <div class="cap-title">🐳 Docker コンテナ操作権限:</div>
-          <ul class="cap-list">
-            <li v-for="c in capabilities.docker_containers" :key="c" class="cap-item">
-              <span class="cap-badge">docker</span>
-              <code>{{ c }}</code>
-            </li>
-          </ul>
-        </div>
+        </section>
 
         <div class="security-note">
-          ⚠️ プラグインは分離プロセスとして実行されます。信頼できるプラグインのみ有効化してください。
+          <AppIcon name="warning" :size="16" />
+          <span>プラグインは専用ユーザー・別プロセスで実行されます。信頼できる提供元のプラグインだけを有効化してください。</span>
         </div>
       </div>
 
       <div class="modal-footer">
-        <button class="btn btn-secondary" :disabled="loading" @click="emit('close')">
-          キャンセル
-        </button>
+        <button class="btn btn-secondary" :disabled="loading" @click="emit('close')">キャンセル</button>
         <button
           class="btn btn-primary"
           :disabled="loading"
-          @click="emit('confirm')"
           id="btn-confirm-enable"
+          @click="emit('confirm')"
         >
           {{ loading ? '起動中...' : '承認して有効化' }}
         </button>
@@ -100,93 +111,117 @@ const capabilities = computed(() => {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background-color: rgba(0, 0, 0, 0.7);
-  backdrop-filter: blur(4px);
+  background: rgba(0, 0, 0, 0.6);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 1000;
-  padding: 1rem;
+  padding: 16px;
 }
 
 .modal-card {
-  background-color: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  background: var(--mop-surface-raised);
+  border: 1px solid var(--mop-border-strong);
+  border-radius: var(--mop-radius-lg);
   width: 100%;
   max-width: 540px;
+  max-height: 90vh;
   display: flex;
   flex-direction: column;
-  box-shadow: var(--shadow-modal);
+  box-shadow: var(--mop-shadow-modal);
+  overflow: hidden;
 }
 
 .modal-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 1.25rem 1.5rem;
-  border-bottom: 1px solid var(--border-subtle);
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--mop-border);
 }
 
 .title-group {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 12px;
+  min-width: 0;
 }
 
 .modal-icon {
-  font-size: 1.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  border-radius: var(--mop-radius);
+  background: var(--mop-accent-soft);
+  color: var(--mop-accent);
 }
 
 .modal-title {
-  font-size: 1.125rem;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 650;
   margin: 0;
 }
 
 .modal-subtitle {
-  font-size: 0.75rem;
-  color: var(--text-muted);
-  margin: 0;
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  color: var(--mop-text-muted);
+  margin: 2px 0 0;
 }
 
 .btn-close {
-  background: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  background: transparent;
   border: none;
-  font-size: 1.25rem;
-  color: var(--text-muted);
+  color: var(--mop-text-muted);
+  border-radius: var(--mop-radius);
   cursor: pointer;
 }
 
+.btn-close:hover {
+  background: var(--mop-surface-hover);
+  color: var(--mop-text);
+}
+
 .modal-body {
-  padding: 1.5rem;
+  padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 16px;
+  overflow-y: auto;
 }
 
 .desc-text {
-  font-size: 0.875rem;
-  color: var(--text-base);
+  font-size: 13px;
+  color: var(--mop-text-muted);
   margin: 0;
+  line-height: 1.6;
 }
 
 .cap-group {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 6px;
 }
 
 .cap-title {
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--text-base);
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--mop-text);
+  margin: 0;
 }
 
 .cap-empty {
-  font-size: 0.8rem;
-  color: var(--text-muted);
-  font-style: italic;
+  font-size: 12.5px;
+  color: var(--mop-text-muted);
 }
 
 .cap-list {
@@ -195,43 +230,55 @@ const capabilities = computed(() => {
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 5px;
 }
 
 .cap-item {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  background-color: var(--bg-surface);
-  padding: 0.4rem 0.75rem;
-  border-radius: var(--radius-md);
-  font-size: 0.85rem;
+  gap: 8px;
+  background: var(--mop-bg);
+  padding: 6px 10px;
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius);
+  font-size: 12px;
+  color: var(--mop-text);
+  overflow-wrap: anywhere;
 }
 
-.cap-badge {
-  background-color: rgba(59, 130, 246, 0.2);
-  color: #60a5fa;
-  font-size: 0.7rem;
-  font-weight: 600;
-  padding: 0.1rem 0.35rem;
-  border-radius: 4px;
+.cap-item code {
+  color: var(--mop-text);
 }
 
 .security-note {
-  background-color: rgba(234, 179, 8, 0.1);
-  border: 1px solid var(--warning);
-  color: var(--warning);
-  padding: 0.75rem 1rem;
-  border-radius: var(--radius-md);
-  font-size: 0.8rem;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: var(--mop-warning-soft);
+  border: 1px solid var(--mop-warning-border);
+  color: var(--mop-warning);
+  padding: 10px 12px;
+  border-radius: var(--mop-radius);
+  font-size: 12px;
+  line-height: 1.55;
 }
 
 .modal-footer {
   display: flex;
   justify-content: flex-end;
-  gap: 0.75rem;
-  padding: 1rem 1.5rem;
-  border-top: 1px solid var(--border-subtle);
-  background-color: rgba(0, 0, 0, 0.1);
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--mop-border);
+  background: var(--mop-surface);
+}
+
+@media (max-width: 480px) {
+  .modal-footer {
+    flex-direction: column-reverse;
+  }
+
+  .modal-footer .btn {
+    width: 100%;
+  }
 }
 </style>

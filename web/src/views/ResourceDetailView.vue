@@ -5,6 +5,8 @@ import { useResourceStore } from '../stores/resources';
 import { useAuthStore } from '../stores/auth';
 import LogViewer from '../components/LogViewer.vue';
 import ConfirmActionModal from '../components/ConfirmActionModal.vue';
+import AppShell from '../layouts/AppShell.vue';
+import AppIcon from '../components/AppIcon.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -24,7 +26,6 @@ const isOperator = computed(() => {
   return role === 'admin' || role === 'operator';
 });
 
-// Parse labels_json details
 interface ParsedLabels {
   type?: string;
   project?: string;
@@ -32,6 +33,8 @@ interface ParsedLabels {
   depends_on?: string[];
   is_managed?: boolean;
   'mop.managed'?: string;
+  managed_containers_count?: number;
+  managed_count?: number;
   containers?: Array<{
     name: string;
     service?: string;
@@ -62,20 +65,15 @@ const isManaged = computed<boolean>(() => {
   return true;
 });
 
-const dependsOnList = computed<string[]>(() => {
-  return parsedLabels.value.depends_on || [];
-});
-
-const containersList = computed(() => {
-  return parsedLabels.value.containers || [];
-});
+const dependsOnList = computed<string[]>(() => parsedLabels.value.depends_on || []);
+const containersList = computed(() => parsedLabels.value.containers || []);
 
 function statusBadgeClass(status?: string) {
   switch (status) {
     case 'running': return 'badge-success';
     case 'stopped': return 'badge-neutral';
     case 'failed': return 'badge-error';
-    case 'degraded': return 'badge-warning';
+    case 'degraded':
     case 'restarting': return 'badge-warning';
     default: return 'badge-neutral';
   }
@@ -84,9 +82,7 @@ function statusBadgeClass(status?: string) {
 function formatBytes(bytes?: number) {
   if (!bytes) return '-';
   const mb = bytes / (1024 * 1024);
-  if (mb >= 1024) {
-    return `${(mb / 1024).toFixed(2)} GB`;
-  }
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
   return `${mb.toFixed(1)} MB`;
 }
 
@@ -95,9 +91,9 @@ function formatUptime(secs?: number) {
   const days = Math.floor(secs / 86400);
   const hours = Math.floor((secs % 86400) / 3600);
   const mins = Math.floor((secs % 3600) / 60);
-  if (days > 0) return `${days}d ${hours}h ${mins}m`;
-  if (hours > 0) return `${hours}h ${mins}m`;
-  return `${mins}m`;
+  if (days > 0) return `${days}日 ${hours}時間 ${mins}分`;
+  if (hours > 0) return `${hours}時間 ${mins}分`;
+  return `${mins}分`;
 }
 
 function openActionModal(action: 'start' | 'stop' | 'restart') {
@@ -114,9 +110,8 @@ async function handleActionConfirm() {
     const res = await resourceStore.executeAction(resourceId.value, pendingAction.value);
     actionMessage.value = {
       type: 'success',
-      text: `操作要求が受理されました (Job ID: ${res.job_id})`,
+      text: `ジョブを受け付けました (Job ID: ${res.job_id})`,
     };
-    // Re-fetch detail after action
     setTimeout(() => {
       resourceStore.fetchResourceDetail(resourceId.value);
     }, 600);
@@ -141,149 +136,151 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="resource-detail-layout">
-    <!-- Header & Breadcrumbs -->
-    <div class="detail-header-nav">
-      <button class="btn btn-secondary btn-sm" id="btn-back-dashboard" @click="router.push('/')">
-        ← ダッシュボードに戻る
-      </button>
-    </div>
+  <AppShell>
+    <div class="page detail-page">
+      <div class="detail-nav">
+        <button class="btn btn-ghost btn-sm" id="btn-back-dashboard" @click="router.push('/')">
+          <AppIcon name="chevron-left" :size="15" />
+          概要に戻る
+        </button>
+      </div>
 
-    <!-- Title & Status & Actions Bar -->
-    <div class="detail-title-card card">
-      <div class="title-left">
-        <div class="title-top">
-          <span class="kind-tag">{{ detail?.resource.kind }}</span>
-          <span v-if="detail?.resource.group_name" class="group-tag">{{ detail.resource.group_name }}</span>
-          <span class="badge" :class="statusBadgeClass(detail?.status)" id="detail-status-badge">
-            {{ detail?.status || 'UNKNOWN' }}
-          </span>
-          <span v-if="isManaged" class="badge badge-managed" id="badge-managed-status">
-            管理対象 (Managed)
-          </span>
-          <span v-else class="badge badge-unmanaged" id="badge-unmanaged-status">
-            未管理 (Unmanaged)
-          </span>
+      <section class="detail-title-block">
+        <div class="title-main">
+          <div class="title-top">
+            <span class="kind-tag">{{ detail?.resource.kind || 'resource' }}</span>
+            <span v-if="detail?.resource.group_name" class="group-tag">{{ detail.resource.group_name }}</span>
+            <span class="badge" :class="statusBadgeClass(detail?.status)" id="detail-status-badge">
+              {{ detail?.status || 'unknown' }}
+            </span>
+            <span v-if="isManaged" class="badge badge-managed" id="badge-managed-status">
+              管理対象
+            </span>
+            <span v-else class="badge badge-unmanaged" id="badge-unmanaged-status">
+              未管理
+            </span>
+          </div>
+          <h1 class="resource-title" id="detail-resource-name">
+            {{ detail?.resource.display_name || detail?.resource.name || resourceId }}
+          </h1>
+          <code class="resource-raw-id">{{ resourceId }}</code>
         </div>
-        <h1 class="resource-title" id="detail-resource-name">
-          {{ detail?.resource.display_name || detail?.resource.name || resourceId }}
-        </h1>
-        <code class="resource-raw-id">{{ resourceId }}</code>
-      </div>
 
-      <!-- Action Buttons (Operator/Admin only & Managed only) -->
-      <div v-if="isOperator" class="action-buttons-group">
-        <template v-if="isManaged">
-          <button
-            class="btn btn-secondary"
-            id="btn-action-start"
-            :disabled="actionLoading || detail?.status === 'running'"
-            @click="openActionModal('start')"
-          >
-            ▶ 起動
-          </button>
-          <button
-            class="btn btn-secondary"
-            id="btn-action-stop"
-            :disabled="actionLoading || detail?.status === 'stopped'"
-            @click="openActionModal('stop')"
-          >
-            ⏹ 停止
-          </button>
-          <button
-            class="btn btn-primary"
-            id="btn-action-restart"
-            :disabled="actionLoading"
-            @click="openActionModal('restart')"
-          >
-            🔄 再起動
-          </button>
-        </template>
-        <div v-else class="unmanaged-lock-badge" id="badge-unmanaged-locked">
-          🛡️ 未管理リソース (保護中・操作無効)
+        <div v-if="isOperator" class="action-buttons-group">
+          <template v-if="isManaged">
+            <button
+              class="btn btn-secondary btn-sm"
+              id="btn-action-start"
+              :disabled="actionLoading || detail?.status === 'running'"
+              @click="openActionModal('start')"
+            >
+              起動
+            </button>
+            <button
+              class="btn btn-secondary btn-sm"
+              id="btn-action-stop"
+              :disabled="actionLoading || detail?.status === 'stopped'"
+              @click="openActionModal('stop')"
+            >
+              停止
+            </button>
+            <button
+              class="btn btn-primary btn-sm"
+              id="btn-action-restart"
+              :disabled="actionLoading"
+              @click="openActionModal('restart')"
+            >
+              再起動
+            </button>
+          </template>
+          <div v-else class="unmanaged-lock-badge" id="badge-unmanaged-locked">
+            <AppIcon name="lock" :size="15" />
+            <span>未管理リソースは保護されているため操作できません</span>
+          </div>
         </div>
-      </div>
-    </div>
+      </section>
 
-    <!-- Feedback banner -->
-    <div v-if="actionMessage" class="alert" :class="actionMessage.type === 'success' ? 'alert-success' : 'alert-error'">
-      {{ actionMessage.text }}
-    </div>
+      <div
+        v-if="actionMessage"
+        class="alert"
+        :class="actionMessage.type === 'success' ? 'alert-success' : 'alert-error'"
+        role="status"
+      >
+        <AppIcon :name="actionMessage.type === 'success' ? 'check' : 'warning'" :size="17" />
+        <span>{{ actionMessage.text }}</span>
+      </div>
 
-    <!-- Metrics & Metadata Grid -->
-    <div class="metrics-grid">
-      <div class="metric-card card">
-        <span class="metric-label">Uptime</span>
-        <span class="metric-val" id="metric-uptime">{{ formatUptime(detail?.uptime_secs) }}</span>
-      </div>
-      <div class="metric-card card">
-        <span class="metric-label">Memory</span>
-        <span class="metric-val" id="metric-memory">{{ formatBytes(detail?.memory_bytes) }}</span>
-      </div>
-      <div class="metric-card card">
-        <span class="metric-label">CPU Usage</span>
-        <span class="metric-val" id="metric-cpu">{{ detail?.cpu_percent ? `${detail.cpu_percent.toFixed(1)}%` : '-' }}</span>
-      </div>
-      <div class="metric-card card">
-        <span class="metric-label">Active State</span>
-        <span class="metric-val font-mono" id="metric-active-state">{{ detail?.active_state || '-' }}</span>
-      </div>
-    </div>
+      <section class="metrics-section" aria-label="リソース状態">
+        <dl class="metrics-list">
+          <div class="metric-item">
+            <dt>稼働時間</dt>
+            <dd id="metric-uptime">{{ formatUptime(detail?.uptime_secs) }}</dd>
+          </div>
+          <div class="metric-item">
+            <dt>メモリ</dt>
+            <dd id="metric-memory">{{ formatBytes(detail?.memory_bytes) }}</dd>
+          </div>
+          <div class="metric-item">
+            <dt>CPU</dt>
+            <dd id="metric-cpu">{{ detail?.cpu_percent ? `${detail.cpu_percent.toFixed(1)}%` : '-' }}</dd>
+          </div>
+          <div class="metric-item">
+            <dt>Active State</dt>
+            <dd id="metric-active-state">{{ detail?.active_state || '-' }}</dd>
+          </div>
+        </dl>
+      </section>
 
-    <!-- Compose Metadata Section (depends_on & constituent containers) -->
-    <div v-if="dependsOnList.length > 0 || containersList.length > 0" class="compose-detail-section card" id="section-compose-detail">
-      <h2 class="section-title">Compose 構成メタデータ</h2>
+      <section
+        v-if="dependsOnList.length > 0 || containersList.length > 0"
+        class="section-panel"
+        id="section-compose-detail"
+      >
+        <h2 class="panel-title">Compose 構成</h2>
 
-      <!-- depends_on -->
-      <div v-if="dependsOnList.length > 0" class="meta-row" id="row-depends-on">
-        <span class="meta-row-label">依存サービス (depends_on):</span>
-        <div class="dep-badges-list">
-          <span v-for="dep in dependsOnList" :key="dep" class="badge badge-dep">
-            {{ dep }}
-          </span>
+        <div v-if="dependsOnList.length > 0" class="meta-row" id="row-depends-on">
+          <span class="meta-row-label">依存サービス</span>
+          <div class="dep-list">
+            <span v-for="dep in dependsOnList" :key="dep" class="badge badge-dep">{{ dep }}</span>
+          </div>
         </div>
-      </div>
 
-      <!-- Containers list -->
-      <div v-if="containersList.length > 0" class="meta-containers-block" id="block-containers-list">
-        <span class="meta-row-label">構成コンテナ一覧 (Containers):</span>
-        <div class="containers-table-wrapper">
-          <table class="containers-table">
-            <thead>
-              <tr>
-                <th>コンテナ名</th>
-                <th>サービス</th>
-                <th>ステータス</th>
-                <th>管理状態</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="c in containersList" :key="c.name" class="container-row">
-                <td class="font-mono font-semibold">{{ c.name }}</td>
-                <td>{{ c.service || '-' }}</td>
-                <td>
-                  <span class="badge" :class="statusBadgeClass(c.status)">
-                    {{ c.status || 'running' }}
-                  </span>
-                </td>
-                <td>
-                  <span v-if="c.is_managed" class="badge badge-managed">mop.managed=true</span>
-                  <span v-else class="badge badge-unmanaged">未管理 (保護)</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+        <div v-if="containersList.length > 0" class="meta-containers-block" id="block-containers-list">
+          <span class="meta-row-label">構成コンテナ</span>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>コンテナ名</th>
+                  <th>サービス</th>
+                  <th>ステータス</th>
+                  <th>管理状態</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="c in containersList" :key="c.name">
+                  <td class="mono">{{ c.name }}</td>
+                  <td>{{ c.service || '-' }}</td>
+                  <td>
+                    <span class="badge" :class="statusBadgeClass(c.status)">{{ c.status || 'running' }}</span>
+                  </td>
+                  <td>
+                    <span v-if="c.is_managed" class="badge badge-managed">管理対象</span>
+                    <span v-else class="badge badge-unmanaged">未管理 (保護)</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      </section>
+
+      <section class="logs-section">
+        <h2 class="panel-title">ライブログ</h2>
+        <LogViewer :resource-id="resourceId" />
+      </section>
     </div>
 
-    <!-- Live Log Viewer -->
-    <div class="logs-section">
-      <h2 class="section-title">ライブログ (Live Logs)</h2>
-      <LogViewer :resource-id="resourceId" />
-    </div>
-
-    <!-- Action Confirmation Modal -->
     <ConfirmActionModal
       v-if="showConfirmModal"
       :resource-id="resourceId"
@@ -293,213 +290,220 @@ onUnmounted(() => {
       @confirm="handleActionConfirm"
       @cancel="showConfirmModal = false"
     />
-  </div>
+  </AppShell>
 </template>
 
 <style scoped>
-.resource-detail-layout {
-  display: flex;
-  flex-direction: column;
-  gap: 1.5rem;
-  padding: 1.5rem;
-  max-width: 1300px;
-  margin: 0 auto;
+.detail-page {
+  max-width: 1240px;
 }
 
-.detail-header-nav {
+.detail-nav {
   display: flex;
-  align-items: center;
 }
 
-.detail-title-card {
+.detail-title-block {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  padding: 1.5rem;
+  gap: 20px;
   flex-wrap: wrap;
-  gap: 1.25rem;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--mop-border);
 }
 
-.title-left {
+.title-main {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 6px;
+  min-width: 0;
 }
 
 .title-top {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
-.kind-tag, .group-tag {
-  font-size: 0.75rem;
+.kind-tag,
+.group-tag {
+  font-size: 11px;
   font-weight: 600;
-  padding: 0.15rem 0.5rem;
-  border-radius: var(--radius-sm);
-  background: var(--color-bg-elevated);
-  color: var(--color-text-muted);
-  border: 1px solid var(--color-border);
-}
-
-.badge-managed {
-  font-size: 0.75rem;
-  padding: 0.15rem 0.5rem;
-  background: rgba(16, 185, 129, 0.15);
-  color: #10b981;
-  border: 1px solid rgba(16, 185, 129, 0.3);
-  border-radius: 4px;
-}
-
-.badge-unmanaged {
-  font-size: 0.75rem;
-  padding: 0.15rem 0.5rem;
-  background: rgba(148, 163, 184, 0.15);
-  color: #94a3b8;
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  border-radius: 4px;
-}
-
-.unmanaged-lock-badge {
-  font-size: 0.85rem;
-  font-weight: 600;
-  padding: 0.4rem 0.8rem;
-  background: rgba(148, 163, 184, 0.12);
-  color: #94a3b8;
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  border-radius: var(--radius-md);
+  padding: 2px 7px;
+  border-radius: var(--mop-radius-sm);
+  background: var(--mop-surface-raised);
+  color: var(--mop-text-muted);
+  border: 1px solid var(--mop-border);
 }
 
 .resource-title {
-  font-size: 1.6rem;
+  font-size: 24px;
   font-weight: 700;
-  color: var(--color-text-primary);
+  line-height: 1.3;
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .resource-raw-id {
-  font-size: 0.85rem;
-  color: var(--color-text-muted);
+  font-size: 11.5px;
+  color: var(--mop-text-dim);
+  overflow-wrap: anywhere;
 }
 
 .action-buttons-group {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
-.metrics-grid {
+.unmanaged-lock-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 10px;
+  background: var(--mop-surface-raised);
+  color: var(--mop-text-muted);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius);
+}
+
+.metrics-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+  background: var(--mop-surface);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-lg);
+  overflow: hidden;
 }
 
-.metric-card {
-  padding: 1.15rem;
+.metric-item {
+  padding: 14px 18px;
+  border-right: 1px solid var(--mop-border);
+}
+
+.metric-item:last-child {
+  border-right: none;
+}
+
+.metric-item dt {
+  font-size: 11.5px;
+  color: var(--mop-text-muted);
+  margin-bottom: 4px;
+}
+
+.metric-item dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.section-panel {
   display: flex;
   flex-direction: column;
-  gap: 0.3rem;
+  gap: 14px;
+  background: var(--mop-surface);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-lg);
+  padding: 18px;
 }
 
-.metric-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  color: var(--color-text-muted);
-  letter-spacing: 0.5px;
-}
-
-.metric-val {
-  font-size: 1.25rem;
-  font-weight: 700;
-  color: var(--color-text-primary);
-}
-
-.compose-detail-section {
-  padding: 1.5rem;
-  display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
-}
-
-.section-title {
-  font-size: 1.15rem;
-  font-weight: 600;
-  color: var(--color-text-primary);
+.panel-title {
+  font-size: 14px;
+  font-weight: 650;
   margin: 0;
 }
 
 .meta-row {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
 .meta-row-label {
-  font-size: 0.85rem;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--color-text-muted);
+  color: var(--mop-text-muted);
 }
 
-.dep-badges-list {
+.dep-list {
   display: flex;
-  align-items: center;
-  gap: 0.5rem;
+  gap: 5px;
   flex-wrap: wrap;
-}
-
-.badge-dep {
-  font-size: 0.75rem;
-  background: rgba(99, 102, 241, 0.15);
-  color: #818cf8;
-  border: 1px solid rgba(99, 102, 241, 0.3);
-  padding: 0.15rem 0.5rem;
-  border-radius: 4px;
 }
 
 .meta-containers-block {
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
+  gap: 8px;
 }
 
-.containers-table-wrapper {
+.table-wrap {
   overflow-x: auto;
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius);
 }
 
-.containers-table {
+.data-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.85rem;
+  font-size: 12.5px;
 }
 
-.containers-table th {
+.data-table th {
   text-align: left;
-  padding: 0.6rem 0.8rem;
-  color: var(--color-text-muted);
-  border-bottom: 1px solid var(--color-border);
+  padding: 8px 12px;
+  color: var(--mop-text-muted);
+  font-size: 11.5px;
   font-weight: 600;
+  background: var(--mop-surface-raised);
+  border-bottom: 1px solid var(--mop-border);
+  white-space: nowrap;
 }
 
-.containers-table td {
-  padding: 0.6rem 0.8rem;
-  border-bottom: 1px solid var(--color-border);
-  color: var(--color-text-primary);
+.data-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--mop-border);
+  overflow-wrap: anywhere;
+}
+
+.data-table tr:last-child td {
+  border-bottom: none;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
 }
 
 .logs-section {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 10px;
 }
 
-.font-mono {
-  font-family: monospace;
-}
+@media (max-width: 760px) {
+  .metrics-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 
-.font-semibold {
-  font-weight: 600;
+  .metric-item:nth-child(2) {
+    border-right: none;
+  }
+
+  .metric-item:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--mop-border);
+  }
+
+  .resource-title {
+    font-size: 20px;
+  }
 }
 </style>

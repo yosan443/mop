@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import AppShell from '../layouts/AppShell.vue';
+import PageHeader from '../components/PageHeader.vue';
+import AppIcon from '../components/AppIcon.vue';
 
 export interface JobItem {
   id: string;
@@ -26,23 +29,30 @@ export interface JobEventItem {
 const jobs = ref<JobItem[]>([]);
 const loading = ref(false);
 const error = ref<string | null>(null);
-
 const selectedJobId = ref<string | null>(null);
 const jobEvents = ref<Record<string, JobEventItem[]>>({});
 const loadingEvents = ref<Record<string, boolean>>({});
-
 let eventSource: EventSource | null = null;
+let pollInterval: ReturnType<typeof setInterval> | null = null;
+
+const counts = computed(() => {
+  const result = { running: 0, queued: 0, succeeded: 0, failed: 0 };
+  for (const j of jobs.value) {
+    if (j.status === 'running') result.running++;
+    else if (j.status === 'queued') result.queued++;
+    else if (j.status === 'succeeded') result.succeeded++;
+    else if (j.status === 'failed') result.failed++;
+  }
+  return result;
+});
 
 async function fetchJobs() {
   loading.value = true;
   error.value = null;
   try {
     const res = await fetch('/api/v1/jobs');
-    if (!res.ok) {
-      throw new Error(`Failed to fetch jobs (${res.status})`);
-    }
-    const data: JobItem[] = await res.json();
-    jobs.value = data;
+    if (!res.ok) throw new Error(`ジョブ一覧の取得に失敗しました (${res.status})`);
+    jobs.value = await res.json();
   } catch (err: any) {
     error.value = err.message || 'ジョブ一覧の取得に失敗しました';
   } finally {
@@ -55,21 +65,16 @@ async function loadJobDetails(id: string) {
     selectedJobId.value = null;
     return;
   }
-
   selectedJobId.value = id;
   loadingEvents.value[id] = true;
   try {
     const res = await fetch(`/api/v1/jobs/${encodeURIComponent(id)}`);
     if (res.ok) {
       const data = await res.json();
-      if (data.events) {
-        jobEvents.value[id] = data.events;
-      }
+      if (data.events) jobEvents.value[id] = data.events;
       if (data.job) {
         const idx = jobs.value.findIndex((j) => j.id === id);
-        if (idx !== -1) {
-          jobs.value[idx] = data.job;
-        }
+        if (idx !== -1) jobs.value[idx] = data.job;
       }
     }
   } catch (e) {
@@ -86,20 +91,14 @@ function initSse() {
       try {
         const updatedJob: JobItem = JSON.parse(event.data);
         const idx = jobs.value.findIndex((j) => j.id === updatedJob.id);
-        if (idx !== -1) {
-          jobs.value[idx] = updatedJob;
-        } else {
-          jobs.value.unshift(updatedJob);
-        }
+        if (idx !== -1) jobs.value[idx] = updatedJob;
+        else jobs.value.unshift(updatedJob);
 
-        // If currently viewed, reload events
         if (selectedJobId.value === updatedJob.id) {
           fetch(`/api/v1/jobs/${encodeURIComponent(updatedJob.id)}`)
             .then((r) => r.json())
             .then((d) => {
-              if (d.events) {
-                jobEvents.value[updatedJob.id] = d.events;
-              }
+              if (d.events) jobEvents.value[updatedJob.id] = d.events;
             })
             .catch(() => {});
         }
@@ -112,35 +111,45 @@ function initSse() {
   }
 }
 
-function getStatusBadgeClass(status: string) {
+function statusBadgeClass(status: string) {
   switch (status) {
-    case 'running':
-      return 'badge-primary';
-    case 'succeeded':
-      return 'badge-success';
-    case 'failed':
-      return 'badge-danger';
-    case 'queued':
-      return 'badge-warning';
-    case 'canceled':
-      return 'badge-muted';
-    default:
-      return 'badge-neutral';
+    case 'running': return 'badge-info';
+    case 'succeeded': return 'badge-success';
+    case 'failed': return 'badge-danger';
+    case 'queued': return 'badge-warning';
+    case 'canceled': return 'badge-neutral';
+    default: return 'badge-neutral';
   }
+}
+
+function statusLabel(status: string) {
+  switch (status) {
+    case 'running': return '実行中';
+    case 'succeeded': return '成功';
+    case 'failed': return '失敗';
+    case 'queued': return '待機中';
+    case 'canceled': return '取消';
+    default: return status;
+  }
+}
+
+function formatDateTime(iso?: string | null) {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('ja-JP', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 function extractProgress(event: JobEventItem): number | null {
   if (!event.data_json) return null;
   try {
     const data = JSON.parse(event.data_json);
-    if (typeof data.percent === 'number') {
-      return data.percent;
-    }
-  } catch {}
+    if (typeof data.percent === 'number') return data.percent;
+  } catch {
+    // Ignore non-JSON progress payloads.
+  }
   return null;
 }
-
-let pollInterval: any = null;
 
 onMounted(async () => {
   await fetchJobs();
@@ -149,10 +158,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  if (pollInterval) {
-    clearInterval(pollInterval);
-    pollInterval = null;
-  }
+  if (pollInterval) clearInterval(pollInterval);
   if (eventSource) {
     eventSource.close();
     eventSource = null;
@@ -161,42 +167,49 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="jobs-layout">
-    <!-- Header -->
-    <header class="app-header">
-      <div class="header-left">
-        <router-link to="/" class="btn btn-secondary btn-sm" id="btn-back-dashboard">
-          ← ダッシュボード
-        </router-link>
-        <div class="brand-title">
-          <span class="brand-icon">📋</span>
-          <h2>ジョブ履歴</h2>
+  <AppShell>
+    <div class="page jobs-page">
+      <PageHeader title="ジョブ" description="プラグインとリソース操作の実行履歴">
+        <template #actions>
+          <router-link to="/" class="btn btn-secondary btn-sm" id="btn-back-dashboard">概要に戻る</router-link>
+          <button class="btn btn-secondary btn-sm" :disabled="loading" id="btn-refresh-jobs" @click="fetchJobs">
+            <AppIcon name="refresh" :size="14" />
+            更新
+          </button>
+        </template>
+      </PageHeader>
+
+      <div v-if="error" class="alert alert-error" role="alert">
+        <AppIcon name="warning" :size="16" />
+        <span>{{ error }}</span>
+      </div>
+
+      <section class="jobs-summary" aria-label="ジョブ集計">
+        <div class="summary-item">
+          <span class="summary-label">実行中</span>
+          <span class="summary-value">{{ counts.running }}</span>
         </div>
-      </div>
+        <div class="summary-item">
+          <span class="summary-label">待機中</span>
+          <span class="summary-value">{{ counts.queued }}</span>
+        </div>
+        <div class="summary-item">
+          <span class="summary-label">成功</span>
+          <span class="summary-value">{{ counts.succeeded }}</span>
+        </div>
+        <div class="summary-item" :class="{ 'has-failures': counts.failed > 0 }">
+          <span class="summary-label">失敗</span>
+          <span class="summary-value">{{ counts.failed }}</span>
+        </div>
+      </section>
 
-      <div class="header-right">
-        <router-link to="/plugins" class="btn btn-secondary btn-sm" id="nav-plugins">
-          🧩 プラグイン
-        </router-link>
-        <button class="btn btn-secondary btn-sm" @click="fetchJobs" :disabled="loading" id="btn-refresh-jobs">
-          🔄 更新
-        </button>
-      </div>
-    </header>
-
-    <!-- Main Content -->
-    <main class="main-content">
-      <div v-if="error" class="banner banner-error">
-        {{ error }}
-      </div>
-
-      <div v-if="loading && !jobs.length" class="loading-state">
+      <div v-if="loading && !jobs.length" class="state-box">
         <div class="spinner"></div>
-        <p>ジョブ情報を読み込み中...</p>
+        <p>ジョブを読み込み中...</p>
       </div>
 
-      <div v-else-if="!jobs.length" class="empty-state" id="empty-jobs">
-        <span class="empty-icon">📭</span>
+      <div v-else-if="!jobs.length" class="state-box" id="empty-jobs">
+        <AppIcon name="file" :size="24" />
         <p>実行されたジョブはありません</p>
       </div>
 
@@ -206,9 +219,17 @@ onUnmounted(() => {
           :key="job.id"
           class="job-card"
           :id="`job-card-${job.id}`"
+          role="button"
+          tabindex="0"
+          :aria-expanded="selectedJobId === job.id"
           @click="loadJobDetails(job.id)"
+          @keydown.enter="loadJobDetails(job.id)"
+          @keydown.space.prevent="loadJobDetails(job.id)"
         >
-          <div class="job-card-header">
+          <div class="job-row">
+            <span class="expand-mark" :class="{ open: selectedJobId === job.id }">
+              <AppIcon name="chevron-right" :size="15" />
+            </span>
             <div class="job-main-info">
               <span class="job-kind">{{ job.kind }}</span>
               <span v-if="job.plugin_id" class="job-plugin-tag">{{ job.plugin_id }}</span>
@@ -216,21 +237,23 @@ onUnmounted(() => {
             </div>
 
             <div class="job-meta-group">
-              <span class="badge" :class="getStatusBadgeClass(job.status)" :id="`job-status-${job.id}`" data-test="job-status">
-                {{ job.status.toUpperCase() }}
+              <span class="job-time" :title="job.created_at">{{ formatDateTime(job.created_at) }}</span>
+              <span
+                class="badge job-status"
+                :class="statusBadgeClass(job.status)"
+                :id="`job-status-${job.id}`"
+                data-test="job-status"
+              >
+                {{ statusLabel(job.status) }} {{ job.status.toUpperCase() }}
               </span>
-              <span class="job-time">{{ new Date(job.created_at).toLocaleTimeString() }}</span>
             </div>
           </div>
 
-          <!-- Expanded Events / Logs -->
-          <div v-if="selectedJobId === job.id" class="job-details-panel" id="job-events-panel">
-            <div v-if="loadingEvents[job.id]" class="panel-loading">
-              イベント履歴を読み込み中...
-            </div>
-            <div v-else-if="!jobEvents[job.id]?.length" class="panel-empty">
-              記録されたイベントはありません
-            </div>
+          <div v-if="job.error" class="job-error-line">{{ job.error }}</div>
+
+          <div v-if="selectedJobId === job.id" class="job-details-panel" id="job-events-panel" @click.stop>
+            <div v-if="loadingEvents[job.id]" class="panel-note">イベント履歴を読み込み中...</div>
+            <div v-else-if="!jobEvents[job.id]?.length" class="panel-note">記録されたイベントはありません</div>
             <div v-else class="events-log-list">
               <div
                 v-for="evt in jobEvents[job.id]"
@@ -239,6 +262,7 @@ onUnmounted(() => {
                 data-test="job-event"
               >
                 <span class="event-seq">#{{ evt.seq }}</span>
+                <span class="event-time">{{ formatDateTime(evt.ts) }}</span>
                 <span class="event-level" :class="`level-${evt.level}`">{{ evt.level }}</span>
                 <span class="event-msg" data-test="job-event-msg">{{ evt.message }}</span>
                 <span
@@ -253,206 +277,270 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
-    </main>
-  </div>
+    </div>
+  </AppShell>
 </template>
 
 <style scoped>
-.jobs-layout {
-  min-height: 100vh;
-  background-color: var(--bg-app);
-  color: var(--text-main);
+.jobs-page {
+  max-width: 1120px;
+}
+
+.jobs-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--mop-surface);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-lg);
+  overflow: hidden;
+}
+
+.summary-item {
   display: flex;
   flex-direction: column;
+  gap: 2px;
+  padding: 12px 16px;
+  border-right: 1px solid var(--mop-border);
 }
 
-.app-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 1rem 2rem;
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border-subtle);
-  position: sticky;
-  top: 0;
-  z-index: 10;
+.summary-item:last-child {
+  border-right: none;
 }
 
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 1.5rem;
+.summary-label {
+  font-size: 11.5px;
+  color: var(--mop-text-muted);
 }
 
-.brand-title {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+.summary-value {
+  font-family: var(--font-mono);
+  font-size: 19px;
+  font-weight: 700;
 }
 
-.brand-title h2 {
-  font-size: 1.25rem;
-  font-weight: 600;
-  margin: 0;
+.summary-item.has-failures .summary-value {
+  color: var(--mop-danger);
 }
 
-.main-content {
-  flex: 1;
-  max-width: 1000px;
-  width: 100%;
-  margin: 0 auto;
-  padding: 2rem;
-  display: flex;
-  flex-direction: column;
-  gap: 1.5rem;
-}
-
-.banner {
-  padding: 0.75rem 1rem;
-  border-radius: var(--radius-md);
-  font-size: 0.9rem;
-}
-
-.banner-error {
-  background: rgba(239, 68, 68, 0.15);
-  border: 1px solid var(--danger);
-  color: #fca5a5;
-}
-
-.loading-state,
-.empty-state {
+.state-box {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 4rem 2rem;
-  color: var(--text-muted);
-  gap: 1rem;
-}
-
-.empty-icon {
-  font-size: 3rem;
+  gap: 10px;
+  padding: 56px 20px;
+  color: var(--mop-text-muted);
+  background: var(--mop-surface);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-lg);
+  font-size: 13px;
 }
 
 .jobs-list {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  background: var(--mop-surface);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-lg);
+  overflow: hidden;
 }
 
 .job-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 1.25rem;
+  border-bottom: 1px solid var(--mop-border);
   cursor: pointer;
-  transition: border-color 0.15s ease;
+}
+
+.job-card:last-child {
+  border-bottom: none;
 }
 
 .job-card:hover {
-  border-color: var(--border-hover);
+  background: var(--mop-surface-hover);
 }
 
-.job-card-header {
+.job-row {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.expand-mark {
+  display: inline-flex;
+  color: var(--mop-text-dim);
+  transition: transform var(--mop-duration) ease;
+}
+
+.expand-mark.open {
+  transform: rotate(90deg);
 }
 
 .job-main-info {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
 }
 
 .job-kind {
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--text-main);
+  font-size: 13.5px;
+  font-weight: 650;
 }
 
 .job-plugin-tag {
-  background: rgba(59, 130, 246, 0.15);
-  color: #93c5fd;
-  border-radius: var(--radius-sm);
-  padding: 2px 8px;
-  font-size: 0.8rem;
-  font-family: monospace;
+  background: var(--mop-surface-raised);
+  border: 1px solid var(--mop-border);
+  color: var(--mop-text-muted);
+  border-radius: var(--mop-radius-sm);
+  padding: 1px 6px;
+  font-size: 11px;
+  font-family: var(--font-mono);
 }
 
 .job-id {
-  font-size: 0.8rem;
-  color: var(--text-muted);
-  font-family: monospace;
+  font-size: 11px;
+  color: var(--mop-text-dim);
+  font-family: var(--font-mono);
 }
 
 .job-meta-group {
   display: flex;
   align-items: center;
-  gap: 1rem;
+  gap: 12px;
+  flex-shrink: 0;
 }
 
 .job-time {
-  font-size: 0.85rem;
-  color: var(--text-muted);
+  font-size: 11.5px;
+  color: var(--mop-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.job-status {
+  white-space: nowrap;
+}
+
+.job-error-line {
+  padding: 0 14px 10px 39px;
+  font-size: 12px;
+  color: var(--mop-danger);
+  overflow-wrap: anywhere;
 }
 
 .job-details-panel {
-  margin-top: 1rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--border-subtle);
+  padding: 4px 14px 14px 39px;
+  cursor: default;
+}
+
+.panel-note {
+  font-size: 12px;
+  color: var(--mop-text-muted);
+  padding: 8px 0;
 }
 
 .events-log-list {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
-  font-family: monospace;
-  font-size: 0.85rem;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  background: var(--mop-bg);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius);
+  padding: 8px;
+  max-height: 360px;
+  overflow-y: auto;
 }
 
 .event-log-item {
   display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.4rem 0.6rem;
-  background: rgba(0, 0, 0, 0.2);
-  border-radius: var(--radius-sm);
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 4px;
 }
 
 .event-seq {
-  color: var(--text-muted);
-  width: 32px;
+  color: var(--mop-text-dim);
+  flex-shrink: 0;
+}
+
+.event-time {
+  color: var(--mop-text-dim);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .event-level {
   text-transform: uppercase;
-  font-size: 0.75rem;
+  font-size: 10px;
   font-weight: 600;
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-}
-
-.event-level.level-info {
-  background: rgba(59, 130, 246, 0.2);
-  color: #93c5fd;
+  padding: 1px 4px;
+  border-radius: var(--mop-radius-sm);
+  background: var(--mop-surface-raised);
+  color: var(--mop-text-muted);
+  flex-shrink: 0;
 }
 
 .event-level.level-error {
-  background: rgba(239, 68, 68, 0.2);
-  color: #fca5a5;
+  background: var(--mop-danger-soft);
+  color: var(--mop-danger);
+}
+
+.event-level.level-warn,
+.event-level.level-warning {
+  background: var(--mop-warning-soft);
+  color: var(--mop-warning);
 }
 
 .event-msg {
   flex: 1;
-  word-break: break-all;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-sans);
+  font-size: 12px;
 }
 
 .progress-badge {
-  background: rgba(16, 185, 129, 0.2);
-  color: #6ee7b7;
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  font-weight: bold;
+  background: var(--mop-success-soft);
+  color: var(--mop-success);
+  padding: 1px 5px;
+  border-radius: var(--mop-radius-sm);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+@media (max-width: 700px) {
+  .jobs-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .summary-item:nth-child(2) {
+    border-right: none;
+  }
+
+  .summary-item:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--mop-border);
+  }
+
+  .job-row {
+    flex-wrap: wrap;
+  }
+
+  .job-meta-group {
+    width: 100%;
+    padding-left: 25px;
+    justify-content: space-between;
+  }
+
+  .job-details-panel {
+    padding-left: 14px;
+  }
+
+  .job-error-line {
+    padding-left: 14px;
+  }
 }
 </style>

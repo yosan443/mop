@@ -65,12 +65,13 @@ async function openSettingsModal(page: Page, pluginId: string) {
   const btn = page.locator(`#btn-settings-${pluginId.replace(/\./g, '-')}`);
   await expect(btn).toBeVisible({ timeout: 10000 });
   await btn.click();
-  await expect(page.locator('.modal-card')).toBeVisible();
+  await page.waitForURL(`http://127.0.0.1:18999/plugins/${pluginId}`);
+  await expect(page.locator('#plugin-settings-page')).toBeVisible({ timeout: 10000 });
 }
 
 async function closeModal(page: Page) {
-  await page.locator('.btn-close').click();
-  await expect(page.locator('.modal-card')).not.toBeVisible();
+  await page.click('#btn-back-plugins');
+  await page.waitForURL('http://127.0.0.1:18999/plugins');
 }
 
 async function waitPluginRunning(page: Page, pluginId: string, timeout = 15000) {
@@ -128,7 +129,7 @@ async function saveDraft(page: Page) {
 
 async function applyAndClose(page: Page) {
   await page.click('#btn-apply-settings');
-  await expect(page.locator('.modal-card')).not.toBeVisible({ timeout: 10000 });
+  await page.waitForURL('http://127.0.0.1:18999/plugins', { timeout: 10000 });
 }
 
 async function getPluginSettings(page: Page, pluginId: string) {
@@ -202,7 +203,7 @@ test.describe('M7: Schema-Driven Settings Form and Runtime Status Card', () => {
 
     // array of path strings -> row editor with add/remove
     await expect(page.locator('[data-test="btn-add-watch_dirs"]')).toBeVisible();
-    await expect(page.locator('.modal-card')).toContainText(
+    await expect(page.locator('#plugin-settings-page')).toContainText(
       'Directories monitored for incoming manga archives'
     );
 

@@ -12,8 +12,9 @@ Restart=always
 RestartSec=5s
 
 # State and Runtime Directories
-# /var/lib/mop is traversable (0711) for the dedicated plugin users but not
-# listable. /var/lib/mop/plugins stays root-owned (0755) for provenance checks.
+# /var/lib/mop is owned by mop (0711): the daemon can write its database and
+# dedicated plugin users can traverse it but not list it. /var/lib/mop/plugins
+# stays root-owned (0755) for provenance checks.
 StateDirectory=mop
 StateDirectoryMode=0711
 RuntimeDirectory=mop

@@ -53,13 +53,20 @@ pub fn mask_json_value(val: &mut serde_json::Value) {
         serde_json::Value::Object(map) => {
             for (k, v) in map.iter_mut() {
                 let lower = k.to_lowercase();
-                if lower.contains("secret")
+                let sensitive = lower.contains("secret")
                     || lower.contains("password")
                     || lower.contains("token")
-                    || lower.contains("key")
+                    || lower.contains("key");
+                if sensitive
+                    && !matches!(
+                        v,
+                        serde_json::Value::Null
+                            | serde_json::Value::Bool(_)
+                            | serde_json::Value::Number(_)
+                    )
                 {
                     *v = serde_json::Value::String("***".to_string());
-                } else {
+                } else if !sensitive {
                     mask_json_value(v);
                 }
             }
@@ -81,13 +88,19 @@ fn mask_toml_secrets(val: &mut toml::Value) {
             let keys: Vec<String> = table.keys().cloned().collect();
             for key in keys {
                 let lower = key.to_lowercase();
-                if lower.contains("secret")
+                let sensitive = lower.contains("secret")
                     || lower.contains("password")
                     || lower.contains("token")
-                    || lower.contains("key")
-                {
+                    || lower.contains("key");
+                if sensitive {
                     if let Some(entry) = table.get_mut(&key) {
-                        *entry = toml::Value::String("***".to_string());
+                        if !entry.is_bool()
+                            && !entry.is_integer()
+                            && !entry.is_float()
+                            && !entry.is_datetime()
+                        {
+                            *entry = toml::Value::String("***".to_string());
+                        }
                     }
                 } else if let Some(entry) = table.get_mut(&key) {
                     mask_toml_secrets(entry);

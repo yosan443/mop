@@ -36,9 +36,10 @@ async function openSettings(page: any, pluginId: string) {
   const btn = page.locator(`#btn-settings-${pluginId.replace(/\./g, '-')}`);
   await expect(btn).toBeVisible({ timeout: 10000 });
   await btn.click();
-  const modal = page.locator('.modal-card');
-  await expect(modal).toBeVisible();
-  return modal;
+  await page.waitForURL(`http://127.0.0.1:18999/plugins/${pluginId}`);
+  const pageRoot = page.locator('#plugin-settings-page');
+  await expect(pageRoot).toBeVisible({ timeout: 10000 });
+  return pageRoot;
 }
 
 async function saveAndApply(page: any) {
@@ -56,7 +57,7 @@ test.describe('Plugin hardening: directory policy, upload validation, queue, dia
     await expect(page.locator('#plugin-shortcut-mop-download')).toBeVisible();
     await expect(page.locator('#plugin-shortcut-mop-torrent')).toBeVisible();
     await page.locator('#plugin-shortcut-mop-torrent').click();
-    await page.waitForURL('http://127.0.0.1:18999/plugins/mop.torrent');
+    await page.waitForURL('http://127.0.0.1:18999/torrent');
     await expect(page.locator('mop-plugin-torrent')).toBeVisible({ timeout: 10000 });
   });
 
@@ -94,13 +95,14 @@ test.describe('Plugin hardening: directory policy, upload validation, queue, dia
     const settingsBody = await settingsRes.json();
     const applied = settingsBody.applied ?? settingsBody.applied_settings ?? settingsBody;
     expect(JSON.stringify(applied)).not.toContain(readonlyDir);
-    await page.locator('.btn-close').click();
+    await page.click('#btn-back-plugins');
+    await page.waitForURL('http://127.0.0.1:18999/plugins');
 
     // Existing external directory is accepted and applied.
     modal = await openSettings(page, 'mop.download');
     await page.locator('#settings-field-download_dir').fill(externalDir);
     await saveAndApply(page);
-    await expect(page.locator('.modal-card')).not.toBeVisible({ timeout: 30000 });
+    await page.waitForURL('http://127.0.0.1:18999/plugins', { timeout: 30000 });
     await expect(
       page.locator('#plugin-card-mop-download .badge-success')
     ).toContainText('RUNNING', { timeout: 20000 });
@@ -109,7 +111,7 @@ test.describe('Plugin hardening: directory policy, upload validation, queue, dia
     modal = await openSettings(page, 'mop.download');
     await page.locator('#settings-field-download_dir').fill(downloadsDir);
     await saveAndApply(page);
-    await expect(page.locator('.modal-card')).not.toBeVisible({ timeout: 30000 });
+    await page.waitForURL('http://127.0.0.1:18999/plugins', { timeout: 30000 });
     await expect(
       page.locator('#plugin-card-mop-download .badge-success')
     ).toContainText('RUNNING', { timeout: 20000 });
@@ -118,7 +120,7 @@ test.describe('Plugin hardening: directory policy, upload validation, queue, dia
   test('torrent upload validates .torrent bytes, queues additions, and exposes diagnostics', async ({ page }) => {
     test.setTimeout(120000);
     await ensureLoggedIn(page);
-    await page.goto('/plugins/mop.torrent');
+    await page.goto('/torrent');
     await page.waitForLoadState('networkidle');
     const customEl = page.locator('mop-plugin-torrent');
     await expect(customEl).toBeVisible({ timeout: 10000 });

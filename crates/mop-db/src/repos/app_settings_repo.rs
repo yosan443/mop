@@ -30,4 +30,15 @@ impl AppSettingsRepo {
 
         Ok(())
     }
+
+    pub async fn delete(pool: &SqlitePool, key: &str) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM app_settings WHERE key = ?")
+            .bind(key)
+            .execute(pool)
+            .await
+            .map_err(|e| {
+                AppError::Database(format!("Failed to delete app setting '{key}': {e}"))
+            })?;
+        Ok(())
+    }
 }

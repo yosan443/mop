@@ -303,3 +303,24 @@ fn test_mask_config_secrets_keeps_regular_config() {
     assert!(masked.contains("bind"));
     assert!(!masked.contains("MOP_NOTIFY_TOKEN"));
 }
+
+#[test]
+fn test_mask_json_value_preserves_numeric_password_settings() {
+    let mut value = serde_json::json!({
+        "min_password_len": 10,
+        "password": "hunter2",
+        "nested": { "token": "abc", "enabled": true }
+    });
+    mask_json_value(&mut value);
+    assert_eq!(value["min_password_len"], 10);
+    assert_eq!(value["password"], "***");
+    assert_eq!(value["nested"]["token"], "***");
+    assert_eq!(value["nested"]["enabled"], true);
+}
+
+#[test]
+fn test_mask_config_secrets_keeps_min_password_len() {
+    let config = Config::default();
+    let masked = mask_config_secrets(&config);
+    assert!(masked.contains("min_password_len = 10"));
+}

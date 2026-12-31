@@ -51,112 +51,121 @@ class MopPluginHello extends HTMLElement {
       <style>
         :host {
           display: block;
-          font-family: inherit;
-          color: var(--text-color, #f1f5f9);
+          font-family: var(--font-sans, system-ui, sans-serif);
+          color: var(--mop-text, #ecefe9);
         }
+        * { box-sizing: border-box; }
         .hello-plugin-container {
-          background: rgba(30, 41, 59, 0.7);
-          border: 1px solid rgba(255, 255, 255, 0.1);
-          border-radius: 12px;
-          padding: 24px;
-          backdrop-filter: blur(12px);
+          --hl-bg: var(--mop-surface, #171b18);
+          --hl-raised: var(--mop-surface-raised, #1e231f);
+          --hl-inset: var(--mop-bg, #111411);
+          --hl-hover: var(--mop-surface-hover, #252b26);
+          --hl-border: var(--mop-border, #2b322d);
+          --hl-border-strong: var(--mop-border-strong, #3d4640);
+          --hl-text: var(--mop-text, #ecefe9);
+          --hl-muted: var(--mop-text-muted, #9da69e);
+          --hl-accent: var(--mop-accent, #6aa88b);
+          --hl-accent-soft: var(--mop-accent-soft, rgba(106, 168, 139, 0.13));
+          --hl-accent-contrast: var(--mop-accent-contrast, #0c1711);
+          background: var(--hl-bg);
+          color: var(--hl-text);
+          border: 1px solid var(--hl-border);
+          border-radius: 8px;
+          padding: 18px;
           display: flex;
           flex-direction: column;
-          gap: 20px;
+          gap: 16px;
         }
         .hello-plugin-container[data-theme="light"] {
-          background: rgba(255, 255, 255, 0.85);
-          color: #0f172a;
-          border-color: rgba(0, 0, 0, 0.1);
+          --hl-bg: #ffffff;
+          --hl-raised: #f0f2ee;
+          --hl-inset: #f3f4f1;
+          --hl-hover: #e8ece6;
+          --hl-border: #d9ded7;
+          --hl-border-strong: #b9c2b9;
+          --hl-text: #1a201c;
+          --hl-muted: #566057;
+          --hl-accent: #4f8767;
+          --hl-accent-soft: rgba(79, 135, 103, 0.10);
+          --hl-accent-contrast: #ffffff;
         }
         .header {
           display: flex;
           align-items: center;
-          gap: 12px;
+          gap: 10px;
+          padding-bottom: 12px;
+          border-bottom: 1px solid var(--hl-border);
         }
         .icon {
-          font-size: 28px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 30px;
+          height: 30px;
+          flex-shrink: 0;
+          border-radius: 4px;
+          border: 1px solid var(--hl-border-strong);
+          background: var(--hl-accent-soft);
+          color: var(--hl-accent);
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-size: 0.82rem;
+          font-weight: 700;
         }
-        h2 {
-          margin: 0;
-          font-size: 1.25rem;
-          font-weight: 600;
-        }
-        p {
-          margin: 0;
-          color: #94a3b8;
-          font-size: 0.9rem;
-        }
-        .hello-plugin-container[data-theme="light"] p {
-          color: #64748b;
-        }
-        .actions {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 12px;
-        }
+        h2 { margin: 0; font-size: 1rem; font-weight: 650; line-height: 1.3; }
+        p { margin: 0; color: var(--hl-muted); font-size: 0.78rem; line-height: 1.5; }
+        .title-group p { margin-top: 2px; }
+        .actions { display: flex; flex-wrap: wrap; gap: 8px; }
         button {
-          background: linear-gradient(135deg, #3b82f6, #2563eb);
-          color: white;
-          border: none;
-          border-radius: 8px;
-          padding: 10px 18px;
-          font-size: 0.9rem;
-          font-weight: 500;
+          font-family: inherit;
+          font-size: 0.78rem;
+          font-weight: 600;
+          border-radius: 4px;
+          padding: 8px 12px;
           cursor: pointer;
-          transition: transform 0.15s ease, opacity 0.15s ease;
+          border: 1px solid var(--hl-border-strong);
+          background: var(--hl-raised);
+          color: var(--hl-text);
+          transition: background-color 140ms ease;
         }
-        button:hover {
-          opacity: 0.9;
-          transform: translateY(-1px);
-        }
-        button:active {
-          transform: translateY(0);
-        }
-        button.secondary {
-          background: rgba(255, 255, 255, 0.1);
-          color: inherit;
-        }
-        .hello-plugin-container[data-theme="light"] button.secondary {
-          background: rgba(0, 0, 0, 0.08);
-        }
+        button:hover:not(:disabled) { background: var(--hl-hover); }
+        button.secondary { background: var(--hl-raised); }
+        button:focus-visible { outline: 2px solid var(--hl-accent); outline-offset: 2px; }
+        .output-section { display: flex; flex-direction: column; gap: 5px; }
+        .output-label { font-size: 0.76rem; font-weight: 600; color: var(--hl-muted); }
         .output-box {
-          background: rgba(15, 23, 42, 0.6);
-          border: 1px solid rgba(255, 255, 255, 0.08);
-          border-radius: 8px;
-          padding: 16px;
-          font-family: monospace;
-          font-size: 0.85rem;
-          min-height: 80px;
+          background: var(--hl-inset);
+          border: 1px solid var(--hl-border);
+          border-radius: 4px;
+          padding: 10px 12px;
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-size: 0.74rem;
+          min-height: 84px;
+          max-height: 260px;
+          overflow-y: auto;
           white-space: pre-wrap;
-          word-break: break-all;
-          color: #38bdf8;
-        }
-        .hello-plugin-container[data-theme="light"] .output-box {
-          background: #f8fafc;
-          border-color: #e2e8f0;
-          color: #0369a1;
+          overflow-wrap: anywhere;
+          color: var(--hl-muted);
         }
       </style>
 
       <div class="hello-plugin-container" data-theme="${theme}">
         <div class="header">
-          <span class="icon">👋</span>
-          <div>
-            <h2>Hello Plugin</h2>
-            <p>First-party Custom Element Plugin running inside sandbox</p>
+          <span class="icon">H</span>
+          <div class="title-group">
+            <h2>Hello Plugin (mop.hello)</h2>
+            <p>サンドボックス内で動作する Custom Element プラグインの動作確認</p>
           </div>
         </div>
 
         <div class="actions">
-          <button id="btn-ping">Send Ping Job (hello.ping)</button>
-          <button id="btn-doctor" class="secondary">Run Health Check</button>
-          <button id="btn-describe" class="secondary">Inspect Plugin Meta</button>
+          <button id="btn-ping">Ping ジョブを送信 (hello.ping)</button>
+          <button id="btn-doctor" class="secondary">ヘルスチェック</button>
+          <button id="btn-describe" class="secondary">プラグイン情報を照会</button>
         </div>
 
-        <div>
-          <p style="margin-bottom: 6px; font-weight: 500;">RPC Output Log:</p>
-          <div id="output" class="output-box">Ready. Click a button to test JSON-RPC communication with plugin backend.</div>
+        <div class="output-section">
+          <span class="output-label">RPC 出力</span>
+          <div id="output" class="output-box">準備完了。ボタンを押してプラグインバックエンドとの JSON-RPC 通信を確認してください。</div>
         </div>
       </div>
     `;

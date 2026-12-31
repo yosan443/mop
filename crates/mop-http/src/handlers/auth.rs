@@ -32,6 +32,7 @@ pub struct AppState {
     pub collector: Arc<dyn ResourceCollector>,
     pub job_service: JobService,
     pub plugin_supervisor: mop_plugin::supervisor::PluginSupervisor,
+    pub config_path: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]

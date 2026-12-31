@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue';
 import { useAuthStore, type User, type UserRole } from '../stores/auth';
+import AppShell from '../layouts/AppShell.vue';
+import PageHeader from '../components/PageHeader.vue';
+import AppIcon from '../components/AppIcon.vue';
 
 const authStore = useAuthStore();
 
@@ -9,7 +12,6 @@ const isLoading = ref(false);
 const errorMessage = ref('');
 const successMessage = ref('');
 
-// Create Modal
 const showCreateModal = ref(false);
 const newUsername = ref('');
 const newPassword = ref('');
@@ -28,9 +30,7 @@ async function fetchUsers() {
   isLoading.value = true;
   errorMessage.value = '';
   try {
-    const res = await fetch('/api/v1/users', {
-      credentials: 'include',
-    });
+    const res = await fetch('/api/v1/users', { credentials: 'include' });
     if (!res.ok) {
       const data = await res.json();
       throw new Error(data.error?.message || 'ユーザー一覧の取得に失敗しました');
@@ -68,9 +68,7 @@ async function handleCreateUser() {
     });
 
     const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error?.message || 'ユーザー作成に失敗しました');
-    }
+    if (!res.ok) throw new Error(data.error?.message || 'ユーザー作成に失敗しました');
 
     successMessage.value = `ユーザー ${data.username} を作成しました`;
     showCreateModal.value = false;
@@ -98,7 +96,7 @@ async function handleRoleChange(user: User, role: UserRole) {
       const data = await res.json();
       throw new Error(data.error?.message || 'ロール変更に失敗しました');
     }
-    successMessage.value = `${user.username} のロールを ${role} に変更しました`;
+    successMessage.value = `${user.username} のロールを ${roleLabel(role)} に変更しました`;
     await fetchUsers();
   } catch (err: any) {
     errorMessage.value = err.message;
@@ -124,146 +122,120 @@ async function handleToggleDisable(user: User) {
     errorMessage.value = err.message;
   }
 }
+
+function roleLabel(role: string) {
+  switch (role) {
+    case 'admin': return '管理者';
+    case 'operator': return '操作者';
+    case 'viewer': return '閲覧者';
+    default: return role;
+  }
+}
+
+function formatDateTime(iso: string) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('ja-JP', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 </script>
 
 <template>
-  <div class="dashboard-layout">
-    <!-- Navigation Header -->
-    <header class="navbar">
-      <div class="navbar-left">
-        <div class="brand">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.5">
-            <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" />
-          </svg>
-          <span class="brand-title">mop</span>
-        </div>
-
-        <nav class="nav-links">
-          <router-link to="/" class="nav-item">ダッシュボード</router-link>
-          <router-link to="/plugins" class="nav-item">プラグイン管理</router-link>
-          <router-link to="/settings/users" class="nav-item active">ユーザー管理</router-link>
-        </nav>
-      </div>
-
-      <div class="navbar-right">
-        <div v-if="currentUser" class="user-info">
-          <span class="username">{{ currentUser.username }}</span>
-          <span :class="['badge', `badge-${currentUser.role}`]">{{ currentUser.role }}</span>
-        </div>
-        <router-link to="/" class="btn btn-secondary btn-sm">戻る</router-link>
-      </div>
-    </header>
-
-    <!-- Main Content -->
-    <main class="main-content">
-      <div class="content-container">
-        <div class="page-header">
-          <div>
-            <h1 class="page-title">ユーザー管理</h1>
-            <p class="page-subtitle">システムユーザーの登録・ロール設定・アクセス制御 (Admin 専用)</p>
-          </div>
-          <button id="btn-open-create-user" class="btn btn-primary" @click="showCreateModal = true">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="12" y1="5" x2="12" y2="19" />
-              <line x1="5" y1="12" x2="19" y2="12" />
-            </svg>
-            新規ユーザー作成
+  <AppShell>
+    <div class="page users-page">
+      <PageHeader title="ユーザー" description="アカウントと権限の管理">
+        <template #actions>
+          <button id="btn-open-create-user" class="btn btn-primary btn-sm" @click="showCreateModal = true">
+            <AppIcon name="plus" :size="15" />
+            新規ユーザー
           </button>
-        </div>
+        </template>
+      </PageHeader>
 
-        <div v-if="successMessage" class="alert alert-success">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="20 6 9 17 4 12" />
-          </svg>
-          <span>{{ successMessage }}</span>
-        </div>
-
-        <div v-if="errorMessage" class="alert alert-error">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="10" />
-            <line x1="12" y1="8" x2="12" y2="12" />
-            <line x1="12" y1="16" x2="12.01" y2="16" />
-          </svg>
-          <span>{{ errorMessage }}</span>
-        </div>
-
-        <!-- Users Table Card -->
-        <div class="card">
-          <div class="table-container">
-            <table class="table" id="users-table">
-              <thead>
-                <tr>
-                  <th>ユーザー名</th>
-                  <th>ロール</th>
-                  <th>ステータス</th>
-                  <th>作成日時</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-if="isLoading">
-                  <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 2rem;">
-                    読み込み中...
-                  </td>
-                </tr>
-                <tr v-else-if="users.length === 0">
-                  <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 2rem;">
-                    ユーザーが見つかりません
-                  </td>
-                </tr>
-                <tr v-for="u in users" :key="u.id" :id="`user-row-${u.username}`">
-                  <td style="font-weight: 600;">
-                    {{ u.username }}
-                    <span v-if="u.id === currentUser?.id" class="badge badge-viewer" style="margin-left: 0.5rem; font-size: 0.65rem;">自分</span>
-                  </td>
-                  <td>
-                    <select
-                      class="form-select role-select"
-                      :value="u.role"
-                      :disabled="u.id === currentUser?.id"
-                      @change="(e) => handleRoleChange(u, (e.target as HTMLSelectElement).value as UserRole)"
-                    >
-                      <option value="admin">Admin</option>
-                      <option value="operator">Operator</option>
-                      <option value="viewer">Viewer</option>
-                    </select>
-                  </td>
-                  <td>
-                    <span v-if="u.disabled" class="badge badge-danger">無効</span>
-                    <span v-else class="badge badge-running">有効</span>
-                  </td>
-                  <td style="color: var(--text-dim); font-size: 0.8125rem;">
-                    {{ new Date(u.created_at).toLocaleString() }}
-                  </td>
-                  <td>
-                    <button
-                      v-if="u.id !== currentUser?.id"
-                      class="btn btn-secondary btn-sm"
-                      :class="u.disabled ? 'btn-primary' : 'btn-danger'"
-                      @click="handleToggleDisable(u)"
-                    >
-                      {{ u.disabled ? '有効化' : '無効化' }}
-                    </button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
+      <div v-if="successMessage" class="alert alert-success" role="status">
+        <AppIcon name="check" :size="17" />
+        <span>{{ successMessage }}</span>
       </div>
-    </main>
 
-    <!-- Create User Modal -->
-    <div v-if="showCreateModal" class="modal-backdrop" @click.self="showCreateModal = false">
-      <div class="modal-dialog">
+      <div v-if="errorMessage" class="alert alert-error" role="alert">
+        <AppIcon name="warning" :size="17" />
+        <span>{{ errorMessage }}</span>
+      </div>
+
+      <div class="table-container">
+        <table class="table" id="users-table">
+          <thead>
+            <tr>
+              <th>ユーザー名</th>
+              <th>ロール</th>
+              <th>状態</th>
+              <th>作成日時</th>
+              <th class="col-actions">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="isLoading">
+              <td colspan="5" class="table-message">読み込み中...</td>
+            </tr>
+            <tr v-else-if="users.length === 0">
+              <td colspan="5" class="table-message">ユーザーがいません</td>
+            </tr>
+            <tr v-for="u in users" :key="u.id" :id="`user-row-${u.username}`">
+              <td>
+                <span class="username">{{ u.username }}</span>
+                <span v-if="u.id === currentUser?.id" class="badge badge-neutral self-badge">自分</span>
+              </td>
+              <td>
+                <select
+                  class="input role-select"
+                  :value="u.role"
+                  :disabled="u.id === currentUser?.id"
+                  :aria-label="`${u.username} のロール`"
+                  @change="(e) => handleRoleChange(u, (e.target as HTMLSelectElement).value as UserRole)"
+                >
+                  <option value="admin">管理者</option>
+                  <option value="operator">操作者</option>
+                  <option value="viewer">閲覧者</option>
+                </select>
+              </td>
+              <td>
+                <span v-if="u.disabled" class="badge badge-danger">無効</span>
+                <span v-else class="badge badge-success">有効</span>
+              </td>
+              <td class="date-cell">{{ formatDateTime(u.created_at) }}</td>
+              <td class="col-actions">
+                <button
+                  v-if="u.id !== currentUser?.id"
+                  class="btn btn-secondary btn-xs"
+                  @click="handleToggleDisable(u)"
+                >
+                  {{ u.disabled ? '有効化' : '無効化' }}
+                </button>
+                <span v-else class="self-note">変更不可</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div v-if="showCreateModal" class="modal-backdrop" @click.self="showCreateModal = false" role="presentation">
+      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="create-user-title">
         <div class="modal-header">
-          <h3 class="modal-title">新規ユーザーを作成</h3>
-          <button class="btn btn-secondary btn-sm" @click="showCreateModal = false">&times;</button>
+          <h3 class="modal-title" id="create-user-title">新規ユーザーを作成</h3>
+          <button class="btn-close" type="button" aria-label="閉じる" @click="showCreateModal = false">
+            <AppIcon name="x" :size="18" />
+          </button>
         </div>
 
         <form @submit.prevent="handleCreateUser">
           <div class="modal-body">
-            <div v-if="modalError" class="alert alert-error">
+            <div v-if="modalError" class="alert alert-error" role="alert">
               <span>{{ modalError }}</span>
             </div>
 
@@ -289,141 +261,77 @@ async function handleToggleDisable(user: User) {
                 class="form-input"
                 :placeholder="`${minPasswordLen}文字以上`"
                 required
+                autocomplete="new-password"
               />
-              <span class="form-help">半角英数記号、{{ minPasswordLen }} 文字以上</span>
+              <span class="form-help">{{ minPasswordLen }} 文字以上</span>
             </div>
 
             <div class="form-group">
-              <label class="form-label" for="new-role">ロール (権限)</label>
-              <select id="new-role" v-model="newRole" class="form-select">
-                <option value="viewer">Viewer (参照・ログ閲覧のみ)</option>
-                <option value="operator">Operator (リソース再起動・ジョブ実行)</option>
-                <option value="admin">Admin (全権限・ユーザー管理)</option>
+              <label class="form-label" for="new-role">ロール</label>
+              <select id="new-role" v-model="newRole" class="input">
+                <option value="viewer">閲覧者 (状態とログの閲覧のみ)</option>
+                <option value="operator">操作者 (リソース操作とジョブ実行)</option>
+                <option value="admin">管理者 (すべての権限)</option>
               </select>
             </div>
           </div>
 
           <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" @click="showCreateModal = false">
-              キャンセル
-            </button>
+            <button type="button" class="btn btn-secondary" @click="showCreateModal = false">キャンセル</button>
             <button id="btn-submit-new-user" type="submit" class="btn btn-primary" :disabled="isSubmitting">
-              <span v-if="isSubmitting">作成中...</span>
-              <span v-else>作成する</span>
+              {{ isSubmitting ? '作成中...' : '作成する' }}
             </button>
           </div>
         </form>
       </div>
     </div>
-  </div>
+  </AppShell>
 </template>
 
 <style scoped>
-.dashboard-layout {
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-}
-
-.navbar {
-  height: 64px;
-  background-color: var(--bg-glass);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--border-subtle);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 1.5rem;
-  position: sticky;
-  top: 0;
-  z-index: 50;
-}
-
-.navbar-left, .navbar-right {
-  display: flex;
-  align-items: center;
-  gap: 1.25rem;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  font-weight: 700;
-  font-size: 1.25rem;
-  color: var(--text-main);
-}
-
-.nav-links {
-  display: flex;
-  gap: 0.5rem;
-  margin-left: 1rem;
-}
-
-.nav-item {
-  padding: 0.4rem 0.8rem;
-  border-radius: var(--radius-md);
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: var(--text-muted);
-  transition: all var(--transition-fast);
-}
-
-.nav-item:hover {
-  color: var(--text-main);
-  background-color: var(--bg-surface-raised);
-  text-decoration: none;
-}
-
-.nav-item.active {
-  color: var(--text-main);
-  background-color: var(--primary-surface);
-  color: var(--primary);
-}
-
-.user-info {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
+.users-page {
+  max-width: 1040px;
 }
 
 .username {
   font-weight: 600;
-  font-size: 0.875rem;
 }
 
-.main-content {
-  flex: 1;
-  padding: 2rem 1.5rem;
-}
-
-.content-container {
-  max-width: 1000px;
-  margin: 0 auto;
-}
-
-.page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  margin-bottom: 1.75rem;
-}
-
-.page-title {
-  font-size: 1.75rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
-.page-subtitle {
-  font-size: 0.875rem;
-  color: var(--text-muted);
-  margin-top: 0.25rem;
+.self-badge {
+  margin-left: 6px;
+  font-size: 10px;
 }
 
 .role-select {
-  padding: 0.35rem 0.65rem;
-  font-size: 0.8125rem;
   width: auto;
+  min-width: 108px;
+  font-size: 12.5px;
+  height: 32px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.date-cell {
+  color: var(--mop-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.col-actions {
+  text-align: right;
+  width: 1%;
+  white-space: nowrap;
+}
+
+.table-message {
+  text-align: center;
+  color: var(--mop-text-muted);
+  padding: 28px 16px;
+}
+
+.self-note {
+  font-size: 11.5px;
+  color: var(--mop-text-dim);
 }
 </style>

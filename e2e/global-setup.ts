@@ -19,31 +19,31 @@ const PLUGINS: PluginSpec[] = [
     id: 'mop.hello',
     crateName: 'mop-plugin-hello',
     sourceDir: 'plugins/hello',
-    version: '1.1.3',
+    version: '1.1.4',
   },
   {
     id: 'mop.manga',
     crateName: 'mop-plugin-manga',
     sourceDir: 'plugins/manga',
-    version: '1.1.3',
+    version: '1.1.4',
   },
   {
     id: 'mop.video',
     crateName: 'mop-plugin-video',
     sourceDir: 'plugins/video',
-    version: '1.1.3',
+    version: '1.1.4',
   },
   {
     id: 'mop.download',
     crateName: 'mop-plugin-download',
     sourceDir: 'plugins/download',
-    version: '1.1.3',
+    version: '1.1.4',
   },
   {
     id: 'mop.torrent',
     crateName: 'mop-plugin-torrent',
     sourceDir: 'plugins/torrent',
-    version: '1.1.3',
+    version: '1.1.4',
   },
 ];
 
@@ -74,11 +74,34 @@ export default async function globalSetup() {
   fs.mkdirSync(path.join(mediaRoot, 'external-download'), { recursive: true });
   fs.mkdirSync(path.join(mediaRoot, 'readonly-download'), { recursive: true });
   fs.chmodSync(path.join(mediaRoot, 'readonly-download'), 0o755);
-  fs.writeFileSync(
-    path.join(projectRoot, 'target/e2e-config.toml'),
-    '[limits.actions]\nrate_limit_per_user_per_minute = 1000\n',
-    { mode: 0o644 }
-  );
+  const backupRoot = path.join(projectRoot, 'target/e2e-backups');
+  fs.rmSync(backupRoot, { recursive: true, force: true });
+  fs.mkdirSync(backupRoot, { recursive: true });
+  const e2eDb = path.join(projectRoot, 'target/e2e-test.db');
+  const e2eConfig = [
+    '[server]',
+    'bind = "127.0.0.1:18999"',
+    '',
+    '[database]',
+    `path = ${JSON.stringify(e2eDb)}`,
+    '',
+    '[plugins]',
+    `dir = ${JSON.stringify(targetPluginsDir)}`,
+    `run_dir = ${JSON.stringify(targetRunDir)}`,
+    '',
+    '[backup]',
+    `dir = ${JSON.stringify(backupRoot)}`,
+    '',
+    '[resources]',
+    'fake = true',
+    '',
+    '[limits.actions]',
+    'rate_limit_per_user_per_minute = 1000',
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(projectRoot, 'target/e2e-config.toml'), e2eConfig, {
+    mode: 0o644,
+  });
 
   console.log(
     '[E2E Setup] Building plugin binaries (hello, manga, video, download, torrent)...'

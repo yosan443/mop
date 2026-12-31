@@ -54,8 +54,8 @@ async function openSettingsModal(page: any, pluginId: string) {
   const btn = page.locator(`#btn-settings-${pluginId.replace(/\./g, '-')}`);
   await expect(btn).toBeVisible({ timeout: 10000 });
   await btn.click();
-  const modal = page.locator('.modal-card');
-  await expect(modal).toBeVisible();
+  await page.waitForURL(`http://127.0.0.1:18999/plugins/${pluginId}`);
+  await expect(page.locator('#plugin-settings-page')).toBeVisible({ timeout: 10000 });
 }
 
 async function waitPluginRunning(page: any, pluginId: string, timeout = 15000) {
@@ -113,7 +113,7 @@ async function saveDraftAndApply(page: any) {
   await page.click('#tab-settings-diff');
   await expect(page.locator('#settings-diff-list')).toBeVisible();
   await page.click('#btn-apply-settings');
-  await expect(page.locator('.modal-card')).not.toBeVisible({ timeout: 10000 });
+  await page.waitForURL('http://127.0.0.1:18999/plugins', { timeout: 10000 });
 }
 
 test.describe('M5/M7: Video Plugin Full Lifecycle, Schema-Form Settings & Coexistence E2E', () => {
@@ -160,14 +160,14 @@ test.describe('M5/M7: Video Plugin Full Lifecycle, Schema-Form Settings & Coexis
     const videoCard = page.locator('#plugin-card-mop-video');
     await expect(videoCard).toBeVisible({ timeout: 15000 });
     await expect(videoCard).toContainText('Video Transcoding');
-    await expect(videoCard).toContainText('v1.1.3');
+    await expect(videoCard).toContainText('v1.1.4');
 
     await waitPluginRunning(page, 'mop.video');
     await expect(page.locator('#btn-enable-mop-video')).toHaveCount(0);
 
     // 3. Open Custom Element UI and run Doctor diagnosis (ffmpeg & libx265)
     await page.click('#btn-open-ui-mop-video');
-    await page.waitForURL('http://127.0.0.1:18999/plugins/mop.video');
+    await page.waitForURL('http://127.0.0.1:18999/video');
 
     const customEl = page.locator('mop-plugin-video');
     await expect(customEl).toBeVisible({ timeout: 10000 });
@@ -206,7 +206,7 @@ test.describe('M5/M7: Video Plugin Full Lifecycle, Schema-Form Settings & Coexis
     const errorBanner = page.locator('.banner-error');
     await expect(errorBanner).toBeVisible({ timeout: 10000 });
     await expect(errorBanner).toContainText('overlap');
-    await expect(page.locator('.modal-card')).toBeVisible();
+    await expect(page).toHaveURL(/\/plugins\/mop\.(manga|video)$/);
 
     // 5. Fix the settings through the same form session and apply valid values
     await page.click('#tab-settings-edit');
@@ -229,7 +229,7 @@ test.describe('M5/M7: Video Plugin Full Lifecycle, Schema-Form Settings & Coexis
     expect(fs.existsSync(manualVideoPath)).toBe(true);
 
     await page.click('#btn-open-ui-mop-video');
-    await page.waitForURL('http://127.0.0.1:18999/plugins/mop.video');
+    await page.waitForURL('http://127.0.0.1:18999/video');
 
     const convertInput = customEl.locator('#convert-input');
     await expect(convertInput).toBeVisible();

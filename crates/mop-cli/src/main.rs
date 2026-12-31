@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use mop_core::config::Config;
 use mop_core::error::AppError;
 use mop_db::{create_sqlite_pool, run_migrations};
-use mop_http::create_app;
+use mop_http::create_app_with_config_path;
 use mop_watch::{CompositeCollector, FakeResourceCollector, ResourceCollector};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -109,6 +109,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cli = Cli::parse();
     let mut config = Config::load_from_file_or_default(cli.config.as_deref())?;
+    let config_path = cli.config.clone().or_else(|| {
+        let default_path = std::path::PathBuf::from("/etc/mop/config.toml");
+        default_path.exists().then_some(default_path)
+    });
 
     match cli.command.unwrap_or(Commands::Serve {
         bind: None,
@@ -145,7 +149,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 config.plugins.use_systemd_transient = true;
             }
 
-            run_server(config).await?;
+            run_server(config, config_path).await?;
         }
         Commands::PolkitRules { output } => {
             let rules = generate_polkit_rules(&config);
@@ -222,8 +226,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn generate_polkit_rules(config: &Config) -> String {
-    let units_json = serde_json::to_string_pretty(&config.resources.systemd.units)
-        .unwrap_or_else(|_| "[]".to_string());
+    let mut allowed_units = config.resources.systemd.units.clone();
+    if !allowed_units.iter().any(|unit| unit == "mop.service") {
+        // Host config Apply restarts mop.service itself via D-Bus.
+        allowed_units.push("mop.service".to_string());
+    }
+    let units_json =
+        serde_json::to_string_pretty(&allowed_units).unwrap_or_else(|_| "[]".to_string());
     format!(
         r#"// Polkit rules for mop daemon (SPEC.md §9.1)
 // Generated automatically from mop config.toml allowlist
@@ -255,7 +264,10 @@ polkit.addRule(function(action, subject) {{
     )
 }
 
-async fn run_server(config: Config) -> Result<(), AppError> {
+async fn run_server(
+    config: Config,
+    config_path: Option<std::path::PathBuf>,
+) -> Result<(), AppError> {
     info!(
         "Initializing database at {}",
         config.database.path.display()
@@ -285,7 +297,7 @@ async fn run_server(config: Config) -> Result<(), AppError> {
         }
     };
 
-    let app = create_app(pool, config.clone(), collector);
+    let app = create_app_with_config_path(pool, config.clone(), config_path, collector);
 
     let bind_addr: SocketAddr = config.server.bind.parse().map_err(|e| {
         AppError::Config(format!(

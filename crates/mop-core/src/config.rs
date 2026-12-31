@@ -428,6 +428,167 @@ impl Config {
         Ok(cfg)
     }
 
+    /// Validate the complete host configuration before saving or applying it.
+    pub fn validate(&self) -> Result<(), AppError> {
+        use std::net::SocketAddr;
+
+        self.server.bind.parse::<SocketAddr>().map_err(|e| {
+            AppError::Validation(format!(
+                "server.bind '{}' is not a valid socket address: {e}",
+                self.server.bind
+            ))
+        })?;
+
+        if let Some(public_url) = &self.server.public_url {
+            let parsed = url::Url::parse(public_url).map_err(|e| {
+                AppError::Validation(format!("server.public_url is not a valid URL: {e}"))
+            })?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(AppError::Validation(
+                    "server.public_url must use http or https".to_string(),
+                ));
+            }
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                return Err(AppError::Validation(
+                    "server.public_url must not embed credentials".to_string(),
+                ));
+            }
+            if parsed.query().is_some() || parsed.fragment().is_some() {
+                return Err(AppError::Validation(
+                    "server.public_url must not contain a query string or fragment".to_string(),
+                ));
+            }
+            if parsed.path() != "/" && !parsed.path().is_empty() {
+                return Err(AppError::Validation(
+                    "server.public_url must be an origin without a path".to_string(),
+                ));
+            }
+        }
+
+        for (label, path) in [
+            ("database.path", &self.database.path),
+            ("plugins.dir", &self.plugins.dir),
+            ("plugins.run_dir", &self.plugins.run_dir),
+            ("backup.dir", &self.backup.dir),
+        ] {
+            validate_absolute_clean_path(label, path)?;
+        }
+
+        if !(8..=1024).contains(&self.auth.min_password_len) {
+            return Err(AppError::Validation(
+                "auth.min_password_len must be between 8 and 1024".to_string(),
+            ));
+        }
+        if !(1..=8760).contains(&self.auth.session_hours) {
+            return Err(AppError::Validation(
+                "auth.session_hours must be between 1 and 8760".to_string(),
+            ));
+        }
+
+        validate_allow_actions(
+            "resources.systemd.allow_actions",
+            &self.resources.systemd.allow_actions,
+        )?;
+        validate_allow_actions(
+            "resources.docker.allow_actions",
+            &self.resources.docker.allow_actions,
+        )?;
+
+        let mut units = std::collections::HashSet::new();
+        for unit in &self.resources.systemd.units {
+            if unit.trim().is_empty()
+                || unit != unit.trim()
+                || unit.contains('*')
+                || unit.contains('?')
+                || unit.contains('/')
+                || unit.chars().any(char::is_whitespace)
+            {
+                return Err(AppError::Validation(format!(
+                    "resources.systemd.units entry '{unit}' is not a valid unit allowlist entry"
+                )));
+            }
+            if !units.insert(unit.as_str()) {
+                return Err(AppError::Validation(format!(
+                    "resources.systemd.units contains duplicate entry '{unit}'"
+                )));
+            }
+        }
+
+        let mut containers = std::collections::HashSet::new();
+        for container in &self.resources.docker.containers {
+            if container.trim().is_empty()
+                || container != container.trim()
+                || container.contains('/')
+                || container.chars().any(char::is_whitespace)
+            {
+                return Err(AppError::Validation(format!(
+                    "resources.docker.containers entry '{container}' is not a valid container name"
+                )));
+            }
+            if !containers.insert(container.as_str()) {
+                return Err(AppError::Validation(format!(
+                    "resources.docker.containers contains duplicate entry '{container}'"
+                )));
+            }
+        }
+        if self.resources.docker.label_selector.trim().is_empty()
+            || self
+                .resources
+                .docker
+                .label_selector
+                .chars()
+                .any(|c| c == '\n' || c == '\r')
+        {
+            return Err(AppError::Validation(
+                "resources.docker.label_selector must not be empty".to_string(),
+            ));
+        }
+
+        let logs = &self.limits.logs;
+        if logs.history_lines_per_resource == 0
+            || logs.history_lines_per_resource > 100_000
+            || logs.ring_buffer_lines_per_resource == 0
+            || logs.ring_buffer_lines_per_resource > 1_000_000
+            || logs.max_line_bytes < 64
+            || logs.max_line_bytes > 16 * 1024 * 1024
+            || logs.max_streams_per_user == 0
+            || logs.max_streams_per_user > 100
+            || logs.max_streams_per_instance == 0
+            || logs.max_streams_per_instance > 10_000
+            || logs.max_streams_per_instance < logs.max_streams_per_user
+        {
+            return Err(AppError::Validation(
+                "limits.logs values are outside the supported range".to_string(),
+            ));
+        }
+        if !(1..=10_000).contains(&self.limits.actions.rate_limit_per_user_per_minute) {
+            return Err(AppError::Validation(
+                "limits.actions.rate_limit_per_user_per_minute must be between 1 and 10000"
+                    .to_string(),
+            ));
+        }
+
+        if !(1..=1000).contains(&self.plugins.crash_limit) {
+            return Err(AppError::Validation(
+                "plugins.crash_limit must be between 1 and 1000".to_string(),
+            ));
+        }
+        if !(1..=86_400).contains(&self.plugins.crash_window_secs) {
+            return Err(AppError::Validation(
+                "plugins.crash_window_secs must be between 1 and 86400".to_string(),
+            ));
+        }
+
+        if let Some(webhook) = &self.notifications.webhook {
+            webhook.validate()?;
+            if let Some(path) = &webhook.bearer_file {
+                validate_absolute_clean_path("notifications.webhook.bearer_file", path)?;
+            }
+        }
+
+        Ok(())
+    }
+
     pub fn apply_env_overrides(&mut self) {
         if let Ok(val) = std::env::var("MOP_SERVER_BIND") {
             self.server.bind = val;
@@ -452,4 +613,38 @@ impl Config {
             }
         }
     }
+}
+
+fn validate_absolute_clean_path(label: &str, path: &Path) -> Result<(), AppError> {
+    if !path.is_absolute() {
+        return Err(AppError::Validation(format!(
+            "{label} must be an absolute path"
+        )));
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(AppError::Validation(format!(
+            "{label} must not contain '..'"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_allow_actions(label: &str, actions: &[String]) -> Result<(), AppError> {
+    let mut seen = std::collections::HashSet::new();
+    for action in actions {
+        if !matches!(action.as_str(), "start" | "stop" | "restart") {
+            return Err(AppError::Validation(format!(
+                "{label} contains unsupported action '{action}'"
+            )));
+        }
+        if !seen.insert(action.as_str()) {
+            return Err(AppError::Validation(format!(
+                "{label} contains duplicate action '{action}'"
+            )));
+        }
+    }
+    Ok(())
 }

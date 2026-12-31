@@ -24,14 +24,15 @@ async function openSettingsModal(page: any, pluginId: string) {
   const btn = page.locator(`#btn-settings-${pluginId.replace(/\./g, '-')}`);
   await expect(btn).toBeVisible({ timeout: 10000 });
   await btn.click();
-  const modal = page.locator('.modal-card');
-  await expect(modal).toBeVisible();
-  return modal;
+  await page.waitForURL(`http://127.0.0.1:18999/plugins/${pluginId}`);
+  const pageRoot = page.locator('#plugin-settings-page');
+  await expect(pageRoot).toBeVisible({ timeout: 10000 });
+  return pageRoot;
 }
 
 async function closeModal(page: any) {
-  await page.locator('.btn-close').click();
-  await expect(page.locator('.modal-card')).not.toBeVisible();
+  await page.click('#btn-back-plugins');
+  await page.waitForURL('http://127.0.0.1:18999/plugins');
 }
 
 async function waitPluginRunning(page: any, pluginId: string, timeout = 15000) {
@@ -64,7 +65,7 @@ test.describe('URL Downloader and Torrent Plugins', () => {
 
     // Open plugin UI.
     await page.click('#btn-open-ui-mop-download');
-    await page.waitForURL('http://127.0.0.1:18999/plugins/mop.download');
+    await page.waitForURL('http://127.0.0.1:18999/download');
     const customEl = page.locator('mop-plugin-download');
     await expect(customEl).toBeVisible({ timeout: 10000 });
     await expect(customEl).toContainText('URL Downloader (mop.download)');
@@ -108,7 +109,7 @@ test.describe('URL Downloader and Torrent Plugins', () => {
     await closeModal(page);
 
     await page.click('#btn-open-ui-mop-torrent');
-    await page.waitForURL('http://127.0.0.1:18999/plugins/mop.torrent');
+    await page.waitForURL('http://127.0.0.1:18999/torrent');
     const customEl = page.locator('mop-plugin-torrent');
     await expect(customEl).toBeVisible({ timeout: 10000 });
     await expect(customEl).toContainText('Torrent Client (mop.torrent)');

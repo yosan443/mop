@@ -1,6 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { usePluginStore, PluginItem, SettingsDiff } from '../stores/plugins';
+
+import { computed, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { usePluginStore, SettingsDiff } from '../stores/plugins';
+import AppShell from '../layouts/AppShell.vue';
+import PageHeader from '../components/PageHeader.vue';
+import AppIcon from '../components/AppIcon.vue';
 import {
   defaultBoolean,
   defaultInteger,
@@ -9,19 +14,14 @@ import {
   parseSchema,
   type ParsedSchema,
   type SchemaProp,
-} from './schemaForm';
+} from '../components/schemaForm';
 
-const props = defineProps<{
-  plugin: PluginItem;
-  isOpen: boolean;
-}>();
-
-const emit = defineEmits<{
-  (e: 'close'): void;
-  (e: 'applied'): void;
-}>();
-
+const route = useRoute();
+const router = useRouter();
 const pluginStore = usePluginStore();
+const pluginId = computed(() => route.params.id as string);
+const plugin = computed(() => pluginStore.plugins.find((p) => p.id === pluginId.value) ?? null);
+const notFound = ref(false);
 
 const activeTab = ref<'edit' | 'diff'>('edit');
 const diffData = ref<SettingsDiff | null>(null);
@@ -232,7 +232,7 @@ function fieldId(key: string): string {
 }
 
 async function loadSettings() {
-  if (!props.plugin) return;
+  if (!plugin.value) return;
   const seq = ++loadSeq;
   settingsLoading.value = true;
   schemaLoading.value = true;
@@ -242,7 +242,7 @@ async function loadSettings() {
   busy.value = false;
 
   try {
-    const res = await pluginStore.getSettings(props.plugin.id);
+    const res = await pluginStore.getSettings(pluginId.value);
     if (seq !== loadSeq) return;
     appliedSettings.value = res.applied || {};
     draftSettings.value = res.draft || {};
@@ -260,7 +260,7 @@ async function loadSettings() {
   }
 
   try {
-    const rawSchema = await pluginStore.callRpc(props.plugin.id, 'config.schema');
+    const rawSchema = await pluginStore.callRpc(pluginId.value, 'config.schema');
     if (seq !== loadSeq) return;
     const parsed = parseSchema(rawSchema);
     schemaParsed.value = parsed;
@@ -287,7 +287,7 @@ async function handleSaveDraft() {
   busy.value = true;
   try {
     const payload = buildPayload();
-    const diff = await pluginStore.saveSettings(props.plugin.id, payload);
+    const diff = await pluginStore.saveSettings(pluginId.value, payload);
     diffData.value = diff;
     draftSettings.value = clone(payload);
     base.value = clone(payload);
@@ -306,12 +306,15 @@ async function handleApply() {
   successMessage.value = null;
   busy.value = true;
   try {
-    await pluginStore.applySettings(props.plugin.id);
-    successMessage.value = '設定を適用しました';
-    emit('applied');
+    await pluginStore.applySettings(pluginId.value);
+    successMessage.value = '設定を適用しました。プラグインを再起動しています。';
+    draftSettings.value = {};
+    diffData.value = null;
+    touched.value = {};
+    activeTab.value = 'edit';
     setTimeout(() => {
-      emit('close');
-    }, 800);
+      void router.push('/plugins');
+    }, 900);
   } catch (err: any) {
     errorMessage.value = err.message || '設定の適用に失敗しました';
   } finally {
@@ -319,82 +322,113 @@ async function handleApply() {
   }
 }
 
-watch(
-  () => props.isOpen,
-  (val) => {
-    if (val) {
-      activeTab.value = 'edit';
-      void loadSettings();
-    }
-  },
-  { immediate: true }
-);
+function resetForLoad() {
+  activeTab.value = 'edit';
+  appliedSettings.value = {};
+  draftSettings.value = {};
+  base.value = {};
+  diffData.value = null;
+  schemaParsed.value = { title: undefined, props: [], valid: false };
+  schemaError.value = null;
+  errorMessage.value = null;
+  successMessage.value = null;
+  touched.value = {};
+}
+
+async function initPage() {
+  resetForLoad();
+  notFound.value = false;
+  if (!pluginStore.plugins.length) {
+    await pluginStore.fetchPlugins();
+  }
+  if (!plugin.value) {
+    notFound.value = true;
+    return;
+  }
+  await loadSettings();
+}
+
+onMounted(() => {
+  void initPage();
+});
+
+watch(pluginId, () => {
+  void initPage();
+});
+
 </script>
 
 <template>
-  <div v-if="isOpen" class="modal-overlay" @click.self="emit('close')">
-    <div class="modal-card">
-      <div class="modal-header">
-        <div class="title-group">
-          <span class="modal-icon">⚙️</span>
-          <div>
-            <h3 class="modal-title">{{ plugin.name }} の設定</h3>
-            <p class="modal-subtitle">ID: {{ plugin.id }} (v{{ plugin.version }})</p>
-          </div>
+  <AppShell>
+    <div class="page plugin-settings-page" id="plugin-settings-page">
+      <PageHeader
+        :title="plugin ? `${plugin.name} の設定` : 'プラグイン設定'"
+        :description="plugin ? `ID: ${plugin.id} · v${plugin.version}` : 'ID: ' + pluginId"
+      >
+        <template #actions>
+          <router-link to="/plugins" class="btn btn-secondary btn-sm" id="btn-back-plugins">
+            <AppIcon name="chevron-left" :size="15" />
+            プラグイン一覧へ
+          </router-link>
+        </template>
+      </PageHeader>
+
+      <div v-if="notFound" class="alert alert-error" role="alert">
+        <AppIcon name="warning" :size="17" />
+        <span>プラグイン {{ pluginId }} が見つかりません。</span>
+      </div>
+
+      <template v-else>
+        <div class="settings-tabs" role="tablist" aria-label="設定表示">
+          <button
+            class="tab-btn"
+            :class="{ active: activeTab === 'edit' }"
+            role="tab"
+            :aria-selected="activeTab === 'edit'"
+            @click="activeTab = 'edit'"
+            id="tab-settings-edit"
+          >
+            設定
+          </button>
+          <button
+            class="tab-btn"
+            :class="{ active: activeTab === 'diff' }"
+            role="tab"
+            :aria-selected="activeTab === 'diff'"
+            @click="activeTab = 'diff'"
+            id="tab-settings-diff"
+          >
+            差分
+            <span v-if="diffData?.items?.length" class="diff-count-badge">{{ diffData.items.length }}</span>
+          </button>
         </div>
-        <button class="btn-close" @click="emit('close')">✕</button>
-      </div>
 
-      <!-- Tabs -->
-      <div class="tab-nav">
-        <button
-          class="tab-btn"
-          :class="{ active: activeTab === 'edit' }"
-          @click="activeTab = 'edit'"
-          id="tab-settings-edit"
-        >
-          ✏️ 設定編集
-        </button>
-        <button
-          class="tab-btn"
-          :class="{ active: activeTab === 'diff' }"
-          @click="activeTab = 'diff'"
-          id="tab-settings-diff"
-        >
-          🔍 差分プレビュー
-          <span v-if="diffData?.items?.length" class="diff-count-badge">
-            {{ diffData.items.length }}
-          </span>
-        </button>
-      </div>
+        <div v-if="errorMessage" class="banner banner-error" role="alert">
+          <AppIcon name="warning" :size="17" />
+          <span>{{ errorMessage }}</span>
+        </div>
+        <div v-if="successMessage" class="banner banner-success" role="status">
+          <AppIcon name="check" :size="17" />
+          <span>{{ successMessage }}</span>
+        </div>
 
-      <!-- Messages -->
-      <div v-if="errorMessage" class="banner banner-error">
-        {{ errorMessage }}
-      </div>
-      <div v-if="successMessage" class="banner banner-success">
-        {{ successMessage }}
-      </div>
-
-      <div class="modal-body">
-        <!-- Edit Tab -->
-        <div v-if="activeTab === 'edit'" class="tab-content">
-          <div v-if="settingsLoading || schemaLoading" class="loading-state compact">
+        <div v-if="activeTab === 'edit'" class="settings-panel">
+          <div v-if="settingsLoading || schemaLoading" class="loading-state">
             <div class="spinner"></div>
             <p>設定とスキーマを読み込み中...</p>
           </div>
 
           <div v-else-if="schemaError" class="schema-error" data-test="schema-error">
-            <p>⚠️ {{ schemaError }}</p>
+            <p>{{ schemaError }}</p>
             <p class="schema-error-note">
-              保存済みの下書きや適用済み設定はそのまま保持されます。ダミー JSON による空の上書きは行いません。
+              保存済みの下書きや適用済み設定は保持されます。空の設定で上書きしないよう保存を無効にしています。
             </p>
           </div>
 
           <template v-else>
-            <p v-if="schemaTitle" class="schema-name">{{ schemaTitle }}</p>
+            <h2 v-if="schemaTitle" class="schema-name">{{ schemaTitle }}</h2>
             <p v-if="!schemaProps.length" class="empty-fields" data-test="schema-empty">
-              config.schema に編集可能な項目がありません。
+              編集可能な設定項目はありません。
             </p>
 
             <div
@@ -408,9 +442,7 @@ watch(
                   {{ prop.title }}
                   <span v-if="prop.required" class="req-mark" title="必須項目">*</span>
                 </label>
-                <span v-if="prop.nullable" class="tag-nullable" data-test="nullable-tag">
-                  nullable
-                </span>
+                <span v-if="prop.nullable" class="tag-nullable" data-test="nullable-tag">null 可</span>
                 <span
                   v-else-if="prop.kind === 'unsupported'"
                   class="tag-unsupported"
@@ -432,13 +464,13 @@ watch(
               <template v-if="prop.kind === 'string'">
                 <input
                   type="text"
-                  class="text-input"
+                  class="form-input"
                   :id="fieldId(prop.key)"
                   :value="textModels[prop.key] ?? ''"
                   @input="onStringInput(prop.key, $event)"
                 />
                 <p v-if="prop.nullable" class="field-note" data-test="nullable-hint">
-                  空欄のまま保存すると null（未設定）として保存されます。
+                  空欄のまま保存すると未設定 (null) として保存されます。
                 </p>
               </template>
 
@@ -447,7 +479,7 @@ watch(
                   type="number"
                   inputmode="numeric"
                   step="1"
-                  class="text-input"
+                  class="form-input"
                   :id="fieldId(prop.key)"
                   :value="intModels[prop.key] ?? ''"
                   :min="prop.minimum"
@@ -473,14 +505,10 @@ watch(
               </template>
 
               <div v-else-if="prop.kind === 'paths'" class="path-editor">
-                <div
-                  v-for="i in (pathModels[prop.key] ?? []).length"
-                  :key="i"
-                  class="path-row"
-                >
+                <div v-for="i in (pathModels[prop.key] ?? []).length" :key="i" class="path-row">
                   <input
                     type="text"
-                    class="text-input path-row-input"
+                    class="form-input path-row-input"
                     :id="`${fieldId(prop.key)}-row-${i - 1}`"
                     v-model="pathModels[prop.key][i - 1]"
                     :aria-label="`${prop.title} ${i}`"
@@ -489,16 +517,16 @@ watch(
                   />
                   <button
                     type="button"
-                    class="btn-remove-row"
+                    class="btn btn-secondary btn-sm btn-icon"
                     :aria-label="`${prop.title} 行 ${i} を削除`"
                     :data-test="`btn-remove-${prop.key}-${i - 1}`"
                     @click="removePathRow(prop.key, i - 1)"
                   >
-                    ✕
+                    <AppIcon name="trash" :size="14" />
                   </button>
                 </div>
                 <p v-if="!(pathModels[prop.key] ?? []).length" class="field-note">
-                  空配列のまま保存すると空のまま保持されます。
+                  項目がありません。必要な場合は追加してください。
                 </p>
                 <button
                   type="button"
@@ -506,19 +534,18 @@ watch(
                   :data-test="`btn-add-${prop.key}`"
                   @click="addPathRow(prop.key)"
                 >
-                  ＋ {{ prop.title }} を追加
+                  <AppIcon name="plus" :size="14" />
+                  追加
                 </button>
               </div>
 
               <div v-else class="field-unsupported" data-test="field-unsupported">
-                この項目はフォームで編集できません。保存時にはそのまま保持されます。
+                この項目はフォームで編集できません。保存時はそのまま保持されます。
               </div>
             </div>
 
             <div v-if="preservedKeys.length" class="preserved-keys" data-test="preserved-keys">
-              <div class="preserved-title">
-                スキーマに含まれない保存キー（保持されます）:
-              </div>
+              <div class="preserved-title">スキーマに含まれない保存キー (保持されます)</div>
               <ul class="preserved-list">
                 <li
                   v-for="k in preservedKeys"
@@ -533,11 +560,8 @@ watch(
           </template>
         </div>
 
-        <!-- Diff Tab -->
-        <div v-else class="tab-content">
-          <div v-if="!diffData?.items?.length" class="empty-diff">
-            変更された未適用の設定はありません。
-          </div>
+        <div v-else class="settings-panel">
+          <div v-if="!diffData?.items?.length" class="empty-diff">未適用の変更はありません。</div>
           <div v-else class="diff-list" id="settings-diff-list">
             <div
               v-for="item in diffData.items"
@@ -546,9 +570,7 @@ watch(
               :class="item.change_type"
             >
               <div class="diff-header">
-                <span class="diff-type-badge" :class="item.change_type">
-                  {{ item.change_type.toUpperCase() }}
-                </span>
+                <span class="diff-type-badge" :class="item.change_type">{{ item.change_type.toUpperCase() }}</span>
                 <span class="diff-key">{{ item.key }}</span>
               </div>
               <div class="diff-values">
@@ -562,424 +584,382 @@ watch(
             </div>
           </div>
         </div>
-      </div>
 
-      <div class="modal-footer">
-        <button class="btn btn-secondary" @click="emit('close')">キャンセル</button>
-        <button
-          v-if="activeTab === 'edit'"
-          class="btn btn-secondary"
-          :disabled="!canSave"
-          @click="handleSaveDraft"
-          id="btn-save-draft"
-        >
-          💾 下書き保存
-        </button>
-        <button
-          class="btn btn-primary"
-          :disabled="!canApply"
-          @click="handleApply"
-          id="btn-apply-settings"
-        >
-          🚀 設定を適用 (Apply)
-        </button>
-      </div>
+        <div class="settings-footer">
+          <div class="footer-actions">
+            <button
+              v-if="activeTab === 'edit'"
+              class="btn btn-secondary"
+              :disabled="!canSave"
+              @click="handleSaveDraft"
+              id="btn-save-draft"
+            >
+              下書き保存
+            </button>
+            <button
+              class="btn btn-primary"
+              :disabled="!canApply"
+              @click="handleApply"
+              id="btn-apply-settings"
+            >
+              設定を適用
+            </button>
+          </div>
+          <p class="footer-note">
+            下書きは保存後、適用するまで稼働中のプラグインには反映されません。適用するとプラグインが再起動します。
+          </p>
+        </div>
+      </template>
     </div>
-  </div>
+  </AppShell>
 </template>
 
 <style scoped>
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  background-color: rgba(0, 0, 0, 0.7);
-  backdrop-filter: blur(4px);
+.plugin-settings-page {
+  max-width: 960px;
+}
+
+.settings-tabs {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
-  padding: 1rem;
-}
-
-.modal-card {
-  background-color: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  width: 100%;
-  max-width: 640px;
-  display: flex;
-  flex-direction: column;
-  box-shadow: var(--shadow-modal);
-  max-height: 90vh;
-}
-
-.modal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 1.25rem 1.5rem;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.title-group {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.modal-icon {
-  font-size: 1.5rem;
-}
-
-.modal-title {
-  font-size: 1.125rem;
-  font-weight: 600;
-  margin: 0;
-}
-
-.modal-subtitle {
-  font-size: 0.75rem;
-  color: var(--text-muted);
-  margin: 0;
-}
-
-.btn-close {
-  background: none;
-  border: none;
-  font-size: 1.25rem;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.tab-nav {
-  display: flex;
-  border-bottom: 1px solid var(--border-subtle);
-  padding: 0 1.5rem;
-  background-color: rgba(0, 0, 0, 0.1);
+  gap: 2px;
+  border-bottom: 1px solid var(--mop-border);
+  margin-bottom: 16px;
 }
 
 .tab-btn {
-  background: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 14px;
+  background: transparent;
   border: none;
   border-bottom: 2px solid transparent;
-  padding: 0.75rem 1rem;
-  font-size: 0.875rem;
+  color: var(--mop-text-muted);
+  font-size: 13px;
   font-weight: 500;
-  color: var(--text-muted);
   cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+  margin-bottom: -1px;
+}
+
+.tab-btn:hover {
+  color: var(--mop-text);
 }
 
 .tab-btn.active {
-  color: var(--primary);
-  border-bottom-color: var(--primary);
+  color: var(--mop-text);
+  border-bottom-color: var(--mop-accent);
+  font-weight: 650;
 }
 
 .diff-count-badge {
-  background-color: var(--primary);
-  color: white;
-  border-radius: 9999px;
-  padding: 0.1rem 0.4rem;
-  font-size: 0.75rem;
+  background: var(--mop-accent-soft);
+  color: var(--mop-accent);
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  padding: 1px 5px;
+  border-radius: var(--mop-radius-sm);
 }
 
-.modal-body {
-  padding: 1.5rem;
-  overflow-y: auto;
-  flex: 1;
+.settings-panel {
+  background: var(--mop-surface);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-lg);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin-bottom: 16px;
 }
 
-.schema-name {
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  margin: 0 0 1rem;
-  letter-spacing: 0.05em;
-}
-
-.loading-state.compact {
-  padding: 2rem;
+.loading-state {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.75rem;
-  color: var(--text-muted);
-  font-size: 0.875rem;
+  gap: 10px;
+  padding: 36px 12px;
+  color: var(--mop-text-muted);
+  font-size: 12.5px;
+}
+
+.spinner {
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--mop-border);
+  border-top-color: var(--mop-accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.schema-name {
+  font-size: 15px;
+  font-weight: 650;
+  margin: 0;
 }
 
 .schema-error {
-  background-color: rgba(239, 68, 68, 0.08);
-  border: 1px solid var(--danger);
-  border-radius: var(--radius-md);
-  padding: 1rem;
-  font-size: 0.875rem;
-  color: var(--danger);
+  border: 1px solid var(--mop-danger-border);
+  background: var(--mop-danger-soft);
+  color: var(--mop-danger);
+  border-radius: var(--mop-radius);
+  padding: 12px 14px;
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.schema-error p {
+  margin: 0;
 }
 
 .schema-error-note {
-  color: var(--text-muted);
-  font-size: 0.8rem;
-  margin-bottom: 0;
+  color: var(--mop-text-muted);
+  font-size: 11.5px;
 }
 
-.empty-fields {
-  color: var(--text-muted);
-  font-size: 0.875rem;
-  text-align: center;
-  padding: 1.5rem;
+.empty-fields,
+.empty-diff {
+  margin: 0;
+  color: var(--mop-text-muted);
+  font-size: 12.5px;
+  padding: 12px 0;
 }
 
 .form-field {
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
-  border-radius: var(--radius-md);
-  padding: 0.9rem 1rem;
-  margin-bottom: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--mop-border);
+}
+
+.form-field:last-of-type {
+  border-bottom: none;
+  padding-bottom: 0;
 }
 
 .field-label-row {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 7px;
+  flex-wrap: wrap;
 }
 
 .field-label {
-  font-size: 0.875rem;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--text-base);
 }
 
 .req-mark {
-  color: var(--danger);
-  margin-left: 0.2rem;
+  color: var(--mop-danger);
 }
 
 .tag-nullable,
 .tag-unsupported {
-  font-size: 0.68rem;
-  padding: 0.12rem 0.4rem;
-  border-radius: 4px;
-  font-family: monospace;
-}
-
-.tag-nullable {
-  background-color: rgba(234, 179, 8, 0.15);
-  color: var(--warning);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: var(--mop-radius-sm);
+  background: var(--mop-surface-raised);
+  color: var(--mop-text-muted);
+  border: 1px solid var(--mop-border);
 }
 
 .tag-unsupported {
-  background-color: rgba(148, 163, 184, 0.2);
-  color: var(--text-muted);
-}
-
-.field-desc,
-.field-default,
-.field-note {
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  margin: 0.35rem 0 0;
+  color: var(--mop-warning);
+  border-color: var(--mop-warning-border);
+  background: var(--mop-warning-soft);
 }
 
 .field-desc {
-  margin-top: 0.4rem;
+  margin: 0;
+  font-size: 12px;
+  color: var(--mop-text-muted);
+  line-height: 1.55;
 }
 
-.text-input {
-  width: 100%;
-  background-color: var(--bg-app);
-  color: var(--text-base);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  padding: 0.55rem 0.75rem;
-  font-size: 0.875rem;
-  margin-top: 0.5rem;
-  font-family: monospace;
+.field-default,
+.field-note {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--mop-text-dim);
 }
 
 .toggle-row {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 0.6rem;
-  margin-top: 0.5rem;
+  gap: 8px;
   cursor: pointer;
+  font-size: 12px;
+  color: var(--mop-text-muted);
 }
 
 .toggle-input {
-  width: 1.15rem;
-  height: 1.15rem;
-  accent-color: var(--primary);
-  cursor: pointer;
-}
-
-.toggle-state {
-  font-size: 0.8rem;
-  font-family: monospace;
-  color: var(--text-muted);
+  width: 16px;
+  height: 16px;
+  accent-color: var(--mop-accent);
 }
 
 .path-editor {
-  margin-top: 0.5rem;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 7px;
 }
 
 .path-row {
   display: flex;
-  align-items: center;
-  gap: 0.5rem;
+  gap: 7px;
 }
 
-.path-row .text-input {
-  margin-top: 0;
+.path-row-input {
   flex: 1;
+  min-width: 0;
 }
 
-.btn-remove-row {
-  background: none;
-  border: 1px solid var(--border-subtle);
-  color: var(--danger);
-  border-radius: var(--radius-md);
-  width: 2rem;
-  height: 2rem;
-  flex-shrink: 0;
-  cursor: pointer;
-  font-size: 0.85rem;
+.btn-icon {
+  width: 34px;
+  padding: 0;
+  flex: 0 0 auto;
 }
 
 .field-unsupported {
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  font-style: italic;
-  margin-top: 0.35rem;
+  font-size: 12px;
+  color: var(--mop-text-muted);
+  background: var(--mop-bg);
+  border: 1px dashed var(--mop-border-strong);
+  border-radius: var(--mop-radius);
+  padding: 10px 12px;
 }
 
 .preserved-keys {
-  border: 1px dashed var(--border-subtle);
-  border-radius: var(--radius-md);
-  padding: 0.75rem 1rem;
-  background-color: rgba(59, 130, 246, 0.05);
+  border-top: 1px solid var(--mop-border);
+  padding-top: 14px;
+  font-size: 11.5px;
+  color: var(--mop-text-muted);
 }
 
 .preserved-title {
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--text-muted);
+  margin-bottom: 6px;
 }
 
 .preserved-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
-  list-style: none;
-  padding: 0.4rem 0 0;
-  margin: 0;
+  gap: 5px;
 }
 
-.preserved-key {
-  background-color: var(--bg-app);
-  border: 1px solid var(--border-subtle);
-  font-size: 0.72rem;
-  padding: 0.15rem 0.45rem;
-  border-radius: 4px;
-}
-
-.empty-diff {
-  color: var(--text-muted);
-  font-size: 0.875rem;
-  text-align: center;
-  padding: 2rem;
+.preserved-key code {
+  background: var(--mop-bg);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-sm);
+  padding: 2px 5px;
+  font-size: 11px;
 }
 
 .diff-list {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 10px;
 }
 
 .diff-item {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  padding: 0.75rem 1rem;
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius);
+  overflow: hidden;
+  font-size: 12px;
 }
 
 .diff-header {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--mop-surface-raised);
+  border-bottom: 1px solid var(--mop-border);
 }
 
 .diff-type-badge {
-  font-size: 0.7rem;
+  font-size: 10px;
   font-weight: 700;
-  padding: 0.15rem 0.4rem;
-  border-radius: 4px;
+  padding: 1px 5px;
+  border-radius: var(--mop-radius-sm);
+  background: var(--mop-info-soft);
+  color: var(--mop-info);
 }
 
-.diff-type-badge.added {
-  background-color: rgba(34, 197, 94, 0.2);
-  color: var(--success);
-}
-
-.diff-type-badge.modified {
-  background-color: rgba(234, 179, 8, 0.2);
-  color: var(--warning);
-}
-
-.diff-type-badge.deleted {
-  background-color: rgba(239, 68, 68, 0.2);
-  color: var(--danger);
-}
+.diff-type-badge.deleted { background: var(--mop-danger-soft); color: var(--mop-danger); }
+.diff-type-badge.added { background: var(--mop-success-soft); color: var(--mop-success); }
+.diff-type-badge.modified { background: var(--mop-warning-soft); color: var(--mop-warning); }
 
 .diff-key {
-  font-family: monospace;
-  font-weight: 600;
-  font-size: 0.875rem;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
 }
 
 .diff-values {
-  font-family: monospace;
-  font-size: 0.8rem;
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.diff-old,
+.diff-new {
+  padding: 7px 10px;
+  overflow-wrap: anywhere;
 }
 
 .diff-old {
-  color: var(--danger);
+  background: var(--mop-danger-soft);
+  color: var(--mop-danger);
 }
 
 .diff-new {
-  color: var(--success);
+  background: var(--mop-success-soft);
+  color: var(--mop-success);
 }
 
-.banner {
-  margin: 0.75rem 1.5rem 0;
-  padding: 0.75rem 1rem;
-  border-radius: var(--radius-md);
-  font-size: 0.875rem;
+.settings-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.banner-error {
-  background-color: rgba(239, 68, 68, 0.15);
-  border: 1px solid var(--danger);
-  color: var(--danger);
-}
-
-.banner-success {
-  background-color: rgba(34, 197, 94, 0.15);
-  border: 1px solid var(--success);
-  color: var(--success);
-}
-
-.modal-footer {
+.footer-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 0.75rem;
-  padding: 1rem 1.5rem;
-  border-top: 1px solid var(--border-subtle);
-  background-color: rgba(0, 0, 0, 0.1);
+  gap: 10px;
+}
+
+.footer-note {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--mop-text-dim);
+  text-align: right;
+}
+
+@media (max-width: 600px) {
+  .settings-panel {
+    padding: 14px;
+  }
+
+  .footer-actions {
+    flex-direction: column-reverse;
+  }
+
+  .footer-actions .btn {
+    width: 100%;
+  }
+
+  .footer-note {
+    text-align: left;
+  }
 }
 </style>

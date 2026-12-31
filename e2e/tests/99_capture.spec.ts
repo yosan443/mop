@@ -61,5 +61,52 @@ test.describe('Visual Verification & Screenshot Capture (M3)', () => {
     await page.goto('/settings/users');
     await page.waitForLoadState('networkidle');
     await page.screenshot({ path: path.join(TARGET_DIR, '05_users_view.png'), fullPage: true });
+
+    // 7. Host settings and backup pages
+    await page.goto('/settings');
+    await page.locator('#cfg-server-bind').waitFor({ state: 'visible' });
+    await page.screenshot({ path: path.join(TARGET_DIR, '06_host_settings.png'), fullPage: true });
+
+    await page.goto('/settings/backup');
+    await page.locator('#backup-page').waitFor({ state: 'visible' });
+    await page.waitForLoadState('networkidle');
+    await page.click('#btn-create-backup');
+    await page.locator('#backups-table tbody tr').first().waitFor({ state: 'visible', timeout: 15000 });
+    await page.waitForLoadState('networkidle');
+    await page.screenshot({ path: path.join(TARGET_DIR, '07_backup.png'), fullPage: true });
+
+    // 8. Plugins list, plugin settings page and manifest route UI
+    await page.goto('/plugins');
+    await page.locator('#plugin-card-mop-hello').waitFor({ state: 'visible' });
+    await page.screenshot({ path: path.join(TARGET_DIR, '08_plugins.png'), fullPage: true });
+
+    await page.goto('/plugins/mop.hello');
+    await page.locator('#plugin-settings-page').waitFor({ state: 'visible' });
+    await page.locator('#settings-field-greeting').waitFor({ state: 'visible' });
+    await page.waitForLoadState('networkidle');
+    await page.screenshot({ path: path.join(TARGET_DIR, '09_plugin_settings.png'), fullPage: true });
+
+    await page.goto('/hello');
+    await page.locator('mop-plugin-hello').waitFor({ state: 'visible' });
+    await page.waitForLoadState('networkidle');
+    await page.screenshot({ path: path.join(TARGET_DIR, '10_plugin_hello.png'), fullPage: true });
+
+    // 9. Light theme dashboard
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await page.click('#btn-toggle-theme');
+    await page.locator('html[data-theme="light"]').waitFor({ state: 'attached' });
+    await page.screenshot({ path: path.join(TARGET_DIR, '11_dashboard_light.png'), fullPage: true });
+
+    // 10. Mobile layouts
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: path.join(TARGET_DIR, '12_mobile_dashboard.png'), fullPage: true });
+    await page.goto('/settings');
+    await page.locator('#cfg-server-bind').waitFor({ state: 'visible' });
+    await page.screenshot({ path: path.join(TARGET_DIR, '13_mobile_settings.png'), fullPage: true });
+    await page.goto('/hello');
+    await page.locator('mop-plugin-hello').waitFor({ state: 'visible' });
+    await page.waitForLoadState('networkidle');
+    await page.screenshot({ path: path.join(TARGET_DIR, '14_mobile_hello.png'), fullPage: true });
   });
 });

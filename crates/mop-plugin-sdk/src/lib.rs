@@ -36,6 +36,8 @@ pub struct PluginManifest {
     pub name: String,
     pub version: String,
     pub api_version: String,
+    #[serde(default)]
+    pub description: Option<String>,
     pub backend: Option<BackendConfig>,
     pub ui: Option<UiConfig>,
     #[serde(default)]
@@ -145,6 +147,73 @@ impl PluginManifest {
                 return Err(PluginSdkError::ManifestValidation(
                     "ui.element cannot be empty".to_string(),
                 ));
+            }
+            let mut seen_routes = std::collections::HashSet::new();
+            for route in &ui.routes {
+                let valid_shape = route.starts_with('/')
+                    && route.len() > 1
+                    && !route.contains("..")
+                    && !route.contains('?')
+                    && !route.contains('#')
+                    && !route.chars().any(char::is_whitespace)
+                    && route.trim_end_matches('/') == route;
+                if !valid_shape {
+                    return Err(PluginSdkError::ManifestValidation(format!(
+                        "ui.routes entry '{route}' must be an absolute normalized path without query, fragment, whitespace, or '..'"
+                    )));
+                }
+                let reserved = [
+                    "/login",
+                    "/setup",
+                    "/register",
+                    "/jobs",
+                    "/plugins",
+                    "/settings",
+                    "/resources",
+                    "/api",
+                    "/health",
+                    "/assets",
+                    "/icons",
+                ];
+                let conflicts = reserved
+                    .iter()
+                    .any(|prefix| route == prefix || route.starts_with(&format!("{prefix}/")))
+                    || matches!(
+                        route.as_str(),
+                        "/manifest.webmanifest" | "/sw.js" | "/favicon.ico"
+                    );
+                if conflicts {
+                    return Err(PluginSdkError::ManifestValidation(format!(
+                        "ui.routes entry '{route}' conflicts with a reserved host route"
+                    )));
+                }
+                if !seen_routes.insert(route.as_str()) {
+                    return Err(PluginSdkError::ManifestValidation(format!(
+                        "ui.routes contains duplicate route '{route}'"
+                    )));
+                }
+            }
+            if let Some(nav) = &ui.nav {
+                if nav.title.trim().is_empty() {
+                    return Err(PluginSdkError::ManifestValidation(
+                        "ui.nav.title cannot be empty".to_string(),
+                    ));
+                }
+                if nav.icon.trim().is_empty()
+                    || !nav
+                        .icon
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                {
+                    return Err(PluginSdkError::ManifestValidation(
+                        "ui.nav.icon must contain lowercase letters, digits, or hyphen".to_string(),
+                    ));
+                }
+                if ui.routes.is_empty() {
+                    return Err(PluginSdkError::ManifestValidation(
+                        "ui.nav requires at least one ui.routes entry".to_string(),
+                    ));
+                }
             }
         }
 

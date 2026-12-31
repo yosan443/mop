@@ -53,217 +53,241 @@ class MopPluginVideo extends HTMLElement {
       <style>
         :host {
           display: block;
-          font-family: inherit;
-          color: var(--text-color, #f1f5f9);
+          font-family: var(--font-sans, system-ui, sans-serif);
+          color: var(--mop-text, #ecefe9);
         }
+        * { box-sizing: border-box; }
         .video-plugin-container {
-          background: rgba(30, 41, 59, 0.7);
-          border: 1px solid rgba(255, 255, 255, 0.1);
-          border-radius: 12px;
-          padding: 24px;
-          backdrop-filter: blur(12px);
+          --pl-bg: var(--mop-surface, #171b18);
+          --pl-raised: var(--mop-surface-raised, #1e231f);
+          --pl-inset: var(--mop-bg, #111411);
+          --pl-hover: var(--mop-surface-hover, #252b26);
+          --pl-border: var(--mop-border, #2b322d);
+          --pl-border-strong: var(--mop-border-strong, #3d4640);
+          --pl-text: var(--mop-text, #ecefe9);
+          --pl-muted: var(--mop-text-muted, #9da69e);
+          --pl-dim: var(--mop-text-dim, #778078);
+          --pl-accent: var(--mop-accent, #6aa88b);
+          --pl-accent-soft: var(--mop-accent-soft, rgba(106, 168, 139, 0.13));
+          --pl-accent-contrast: var(--mop-accent-contrast, #0c1711);
+          --pl-success: var(--mop-success, #74b993);
+          --pl-success-soft: var(--mop-success-soft, rgba(116, 185, 147, 0.12));
+          --pl-warning: var(--mop-warning, #d2a35f);
+          --pl-danger: var(--mop-danger, #df8077);
+          background: var(--pl-bg);
+          color: var(--pl-text);
+          border: 1px solid var(--pl-border);
+          border-radius: 8px;
+          padding: 18px;
           display: flex;
           flex-direction: column;
-          gap: 20px;
+          gap: 16px;
         }
         .video-plugin-container[data-theme="light"] {
-          background: rgba(255, 255, 255, 0.9);
-          color: #0f172a;
-          border-color: rgba(0, 0, 0, 0.1);
+          --pl-bg: #ffffff;
+          --pl-raised: #f0f2ee;
+          --pl-inset: #f3f4f1;
+          --pl-hover: #e8ece6;
+          --pl-border: #d9ded7;
+          --pl-border-strong: #b9c2b9;
+          --pl-text: #1a201c;
+          --pl-muted: #566057;
+          --pl-dim: #7b857d;
+          --pl-accent: #4f8767;
+          --pl-accent-soft: rgba(79, 135, 103, 0.10);
+          --pl-accent-contrast: #ffffff;
+          --pl-success: #3f825d;
+          --pl-success-soft: rgba(63, 130, 93, 0.10);
+          --pl-warning: #9a6b24;
+          --pl-danger: #b44940;
         }
         .header {
           display: flex;
-          align-items: center;
+          align-items: flex-start;
           justify-content: space-between;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-          padding-bottom: 16px;
-        }
-        .video-plugin-container[data-theme="light"] .header {
-          border-bottom-color: rgba(0, 0, 0, 0.08);
+          gap: 12px;
+          flex-wrap: wrap;
+          padding-bottom: 12px;
+          border-bottom: 1px solid var(--pl-border);
         }
         .title-group {
           display: flex;
           align-items: center;
-          gap: 12px;
+          gap: 10px;
+          min-width: 0;
         }
         .icon {
-          font-size: 30px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 30px;
+          height: 30px;
+          flex-shrink: 0;
+          border-radius: 4px;
+          border: 1px solid var(--pl-border-strong);
+          background: var(--pl-accent-soft);
+          color: var(--pl-accent);
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-size: 0.82rem;
+          font-weight: 700;
         }
         h2 {
           margin: 0;
-          font-size: 1.25rem;
-          font-weight: 600;
+          font-size: 1rem;
+          font-weight: 650;
+          line-height: 1.3;
         }
+        h3 { margin: 0; font-size: 0.86rem; font-weight: 650; }
         p {
           margin: 0;
-          color: #94a3b8;
-          font-size: 0.88rem;
+          color: var(--pl-muted);
+          font-size: 0.78rem;
+          line-height: 1.5;
         }
-        .video-plugin-container[data-theme="light"] p {
-          color: #64748b;
-        }
+        .title-group p { margin-top: 2px; }
         .tab-bar {
           display: flex;
-          gap: 8px;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+          gap: 4px;
+          border-bottom: 1px solid var(--pl-border);
           padding-bottom: 8px;
           overflow-x: auto;
         }
-        .video-plugin-container[data-theme="light"] .tab-bar {
-          border-bottom-color: rgba(0, 0, 0, 0.08);
-        }
         .tab-btn {
           background: transparent;
-          border: none;
-          color: #94a3b8;
-          padding: 8px 14px;
-          border-radius: 6px;
-          font-size: 0.9rem;
+          border: 1px solid transparent;
+          border-radius: 4px;
+          color: var(--pl-muted);
+          padding: 7px 11px;
+          font-family: inherit;
+          font-size: 0.78rem;
           font-weight: 500;
+          white-space: nowrap;
           cursor: pointer;
-          transition: all 0.15s ease;
+          transition: background-color 140ms ease, color 140ms ease;
         }
-        .video-plugin-container[data-theme="light"] .tab-btn {
-          color: #64748b;
-        }
-        .tab-btn:hover {
-          color: #f1f5f9;
-          background: rgba(255, 255, 255, 0.05);
-        }
-        .video-plugin-container[data-theme="light"] .tab-btn:hover {
-          color: #0f172a;
-          background: rgba(0, 0, 0, 0.05);
-        }
+        .tab-btn:hover { color: var(--pl-text); background: var(--pl-hover); }
         .tab-btn.active {
-          color: #ffffff;
-          background: #8b5cf6;
-        }
-        .video-plugin-container[data-theme="light"] .tab-btn.active {
-          color: #ffffff;
-          background: #7c3aed;
+          color: var(--pl-accent);
+          background: var(--pl-accent-soft);
+          border-color: color-mix(in srgb, var(--pl-accent) 32%, transparent);
         }
         .tab-content {
           display: none;
           flex-direction: column;
-          gap: 16px;
-        }
-        .tab-content.active {
-          display: flex;
-        }
-        .form-group {
-          display: flex;
-          flex-direction: column;
-          gap: 6px;
-        }
-        label {
-          font-size: 0.85rem;
-          font-weight: 500;
-        }
-        input[type="text"], input[type="password"] {
-          background: rgba(15, 23, 42, 0.6);
-          border: 1px solid rgba(255, 255, 255, 0.12);
+          gap: 12px;
+          padding: 14px;
+          background: var(--pl-raised);
+          border: 1px solid var(--pl-border);
           border-radius: 6px;
-          padding: 8px 12px;
-          color: inherit;
-          font-size: 0.9rem;
         }
-        .video-plugin-container[data-theme="light"] input[type="text"],
-        .video-plugin-container[data-theme="light"] input[type="password"] {
-          background: #ffffff;
-          border-color: #cbd5e1;
-          color: #0f172a;
+        .tab-content.active { display: flex; }
+        .form-group { display: flex; flex-direction: column; gap: 5px; }
+        label { font-size: 0.78rem; font-weight: 500; color: var(--pl-text); }
+        input[type="text"], input[type="password"] {
+          width: 100%;
+          min-height: 34px;
+          background: var(--pl-inset);
+          border: 1px solid var(--pl-border-strong);
+          border-radius: 4px;
+          padding: 7px 9px;
+          color: var(--pl-text);
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-size: 0.78rem;
+          outline: none;
+        }
+        input[type="text"]:focus, input[type="password"]:focus {
+          border-color: var(--pl-accent);
+          box-shadow: 0 0 0 2px var(--pl-accent-soft);
         }
         .checkbox-group {
           display: flex;
           align-items: center;
           gap: 8px;
-          font-size: 0.88rem;
+          font-size: 0.78rem;
         }
-        .actions-row {
-          display: flex;
-          gap: 12px;
+        .checkbox-group input { accent-color: var(--pl-accent); }
+        .actions-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        button.btn-primary, button.btn-secondary {
+          font-family: inherit;
+          font-size: 0.78rem;
+          font-weight: 600;
+          border-radius: 4px;
+          padding: 8px 12px;
+          cursor: pointer;
+          border: 1px solid var(--pl-border-strong);
+          transition: background-color 140ms ease, border-color 140ms ease;
         }
         button.btn-primary {
-          background: linear-gradient(135deg, #8b5cf6, #7c3aed);
-          color: white;
-          border: none;
-          border-radius: 8px;
-          padding: 10px 18px;
-          font-size: 0.9rem;
-          font-weight: 500;
-          cursor: pointer;
-          transition: opacity 0.15s ease, transform 0.15s ease;
+          background: var(--pl-accent);
+          border-color: var(--pl-accent);
+          color: var(--pl-accent-contrast);
         }
-        button.btn-primary:hover {
-          opacity: 0.9;
-          transform: translateY(-1px);
-        }
+        button.btn-primary:hover:not(:disabled) { filter: brightness(1.05); }
         button.btn-secondary {
-          background: rgba(255, 255, 255, 0.1);
-          color: inherit;
-          border: 1px solid rgba(255, 255, 255, 0.1);
-          border-radius: 8px;
-          padding: 10px 18px;
-          font-size: 0.9rem;
-          font-weight: 500;
-          cursor: pointer;
-          transition: background 0.15s ease;
+          background: var(--pl-raised);
+          color: var(--pl-text);
         }
-        .video-plugin-container[data-theme="light"] button.btn-secondary {
-          background: #e2e8f0;
-          border-color: #cbd5e1;
-          color: #1e293b;
+        button.btn-secondary:hover:not(:disabled) { background: var(--pl-hover); }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        button:focus-visible, input:focus-visible {
+          outline: 2px solid var(--pl-accent);
+          outline-offset: 2px;
         }
         .output-box {
-          background: rgba(15, 23, 42, 0.7);
-          border: 1px solid rgba(255, 255, 255, 0.08);
-          border-radius: 8px;
-          padding: 14px;
-          font-family: monospace;
-          font-size: 0.85rem;
-          min-height: 90px;
+          background: var(--pl-inset);
+          border: 1px solid var(--pl-border);
+          border-radius: 4px;
+          padding: 10px 12px;
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-size: 0.74rem;
+          min-height: 80px;
+          max-height: 260px;
+          overflow-y: auto;
           white-space: pre-wrap;
-          word-break: break-all;
-          color: #a78bfa;
-        }
-        .video-plugin-container[data-theme="light"] .output-box {
-          background: #f8fafc;
-          border-color: #e2e8f0;
-          color: #6d28d9;
+          overflow-wrap: anywhere;
+          color: var(--pl-muted);
         }
         .doctor-card {
-          padding: 14px;
-          border-radius: 8px;
-          background: rgba(255, 255, 255, 0.03);
-          border: 1px solid rgba(255, 255, 255, 0.06);
+          padding: 12px;
+          border-radius: 6px;
+          background: var(--pl-inset);
+          border: 1px solid var(--pl-border);
           display: flex;
           flex-direction: column;
           gap: 8px;
+          font-size: 0.78rem;
+          overflow-wrap: anywhere;
         }
         .badge {
           display: inline-block;
-          padding: 2px 8px;
+          padding: 2px 7px;
           border-radius: 4px;
-          font-size: 0.75rem;
-          font-weight: 600;
+          font-size: 0.68rem;
+          font-weight: 700;
+          font-family: var(--font-mono, ui-monospace, monospace);
         }
         .badge-ok {
-          background: rgba(34, 197, 94, 0.2);
-          color: #4ade80;
+          background: var(--pl-success-soft);
+          color: var(--pl-success);
+          border: 1px solid color-mix(in srgb, var(--pl-success) 35%, transparent);
+        }
+        @media (max-width: 640px) {
+          .video-plugin-container { padding: 12px; }
+          .header { flex-direction: column; align-items: stretch; }
         }
       </style>
 
       <div class="video-plugin-container" data-theme="${theme}">
         <div class="header">
           <div class="title-group">
-            <span class="icon">🎬</span>
+            <span class="icon">V</span>
             <div>
               <h2>Video Plugin (mop.video)</h2>
               <p>HEVC MP4 Transcoder & Directory Watcher</p>
             </div>
           </div>
           <div>
-            <button id="btn-run-doctor-header" class="btn-secondary">🩺 FFmpeg 診断</button>
+            <button id="btn-run-doctor-header" class="btn-secondary">FFmpeg 診断</button>
           </div>
         </div>
 

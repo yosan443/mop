@@ -51,8 +51,8 @@ async function openSettingsModal(page: any, pluginId: string) {
   const btn = page.locator(`#btn-settings-${pluginId.replace(/\./g, '-')}`);
   await expect(btn).toBeVisible({ timeout: 10000 });
   await btn.click();
-  const modal = page.locator('.modal-card');
-  await expect(modal).toBeVisible();
+  await page.waitForURL(`http://127.0.0.1:18999/plugins/${pluginId}`);
+  await expect(page.locator('#plugin-settings-page')).toBeVisible({ timeout: 10000 });
 }
 
 async function waitPluginRunning(page: any, pluginId: string, timeout = 15000) {
@@ -110,7 +110,7 @@ async function saveDraftAndApply(page: any) {
   await page.click('#tab-settings-diff');
   await expect(page.locator('#settings-diff-list')).toBeVisible();
   await page.click('#btn-apply-settings');
-  await expect(page.locator('.modal-card')).not.toBeVisible({ timeout: 10000 });
+  await page.waitForURL('http://127.0.0.1:18999/plugins', { timeout: 10000 });
 }
 
 test.describe('M5/M7: Manga Plugin Full Lifecycle, Schema-Form Settings & Watcher E2E', () => {
@@ -147,14 +147,14 @@ test.describe('M5/M7: Manga Plugin Full Lifecycle, Schema-Form Settings & Watche
     const mangaCard = page.locator('#plugin-card-mop-manga');
     await expect(mangaCard).toBeVisible({ timeout: 15000 });
     await expect(mangaCard).toContainText('Manga Conversion');
-    await expect(mangaCard).toContainText('v1.1.3');
+    await expect(mangaCard).toContainText('v1.1.4');
 
     await waitPluginRunning(page, 'mop.manga');
     await expect(page.locator('#btn-enable-mop-manga')).toHaveCount(0);
 
     // 3. Open the Custom Element UI and run Doctor diagnosis
     await page.click('#btn-open-ui-mop-manga');
-    await page.waitForURL('http://127.0.0.1:18999/plugins/mop.manga');
+    await page.waitForURL('http://127.0.0.1:18999/manga');
 
     const customEl = page.locator('mop-plugin-manga');
     await expect(customEl).toBeVisible({ timeout: 10000 });
@@ -193,8 +193,8 @@ test.describe('M5/M7: Manga Plugin Full Lifecycle, Schema-Form Settings & Watche
     const errorBanner = page.locator('.banner-error');
     await expect(errorBanner).toBeVisible({ timeout: 10000 });
     await expect(errorBanner).toContainText('overlap');
-    // Modal stays open on apply failure
-    await expect(page.locator('.modal-card')).toBeVisible();
+    // Settings page stays open on apply failure
+    await expect(page).toHaveURL(/\/plugins\/mop\.(manga|video)$/);
 
     // 5. Fix the settings through the same form session and apply valid values
     await page.click('#tab-settings-edit');
@@ -216,7 +216,7 @@ test.describe('M5/M7: Manga Plugin Full Lifecycle, Schema-Form Settings & Watche
     expect(fs.existsSync(manualZipPath)).toBe(true);
 
     await page.click('#btn-open-ui-mop-manga');
-    await page.waitForURL('http://127.0.0.1:18999/plugins/mop.manga');
+    await page.waitForURL('http://127.0.0.1:18999/manga');
 
     const convertInput = customEl.locator('#convert-input');
     await expect(convertInput).toBeVisible();
@@ -275,7 +275,7 @@ test.describe('M5/M7: Manga Plugin Full Lifecycle, Schema-Form Settings & Watche
     createSampleMangaArchive(batchZipPath, 6);
     expect(fs.existsSync(batchZipPath)).toBe(true);
 
-    await page.goto('/plugins/mop.manga');
+    await page.goto('/manga');
     await page.waitForLoadState('networkidle');
 
     const batchTabBtn = customEl.locator('#tab-batch');

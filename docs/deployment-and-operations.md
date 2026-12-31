@@ -64,11 +64,11 @@ sudo apt-get install -f
 1. システムグループ `mop`, `mop-ipc` の作成
 2. システムユーザー `mop`, `mop-plugin-manga`, `mop-plugin-video`, `mop-plugin-download`, `mop-plugin-torrent` の作成
 3. `mop` ユーザーへの `mop-ipc` および `systemd-journal` グループの付与
-4. ディレクトリ `/var/lib/mop` (`0711 root:root`、プラグイン専用ユーザーは traverse 可能だが一覧取得は不可), `/var/lib/mop/plugins` (`0755 root:root`、プラグイン配置ツリーの来歴検証のため root 所有のまま), `/var/lib/mop/backups`・`/var/log/mop` (`0750 mop:mop`) の作成。プラグイン用データディレクトリは既存データを変更・再帰 chown せず、未作成の場合のみ専用ユーザー所有 (`0750`) で作成:
-   - `/var/lib/mop/manga/{incoming,output,unknown,work}` (`mop-plugin-manga`) — manga パッケージ postinst
-   - `/var/lib/mop/video/{incoming,output,work}` (`mop-plugin-video`) — video パッケージ postinst
-   - `/var/lib/mop/downloads` (`mop-plugin-download`) — download パッケージ postinst
-   - `/var/lib/mop/torrents/{output,state}` (`mop-plugin-torrent`) — torrent パッケージ postinst
+4. ディレクトリ `/var/lib/mop` (`0711 mop:mop`、デーモンが DB を書き込み、プラグイン専用ユーザーは traverse 可能だが一覧取得は不可), `/var/lib/mop/plugins` (`0755 root:root`、プラグイン配置ツリーの来歴検証のため root 所有のまま), `/var/lib/mop/backups`・`/var/log/mop` (`0750 mop:mop`) の作成。プラグイン用データディレクトリは既存データを変更・再帰 chown せず、未作成の場合のみ専用ユーザー所有・グループ `mop-ipc` (`0750`) で作成:
+   - `/var/lib/mop/manga/{incoming,output,unknown,work}` (`mop-plugin-manga:mop-ipc`) — manga パッケージ postinst
+   - `/var/lib/mop/video/{incoming,output,work}` (`mop-plugin-video:mop-ipc`) — video パッケージ postinst
+   - `/var/lib/mop/downloads` (`mop-plugin-download:mop-ipc`) — download パッケージ postinst
+   - `/var/lib/mop/torrents/{output,state}` (`mop-plugin-torrent:mop-ipc`) — torrent パッケージ postinst
 5. 初回設定ファイル `/etc/mop/config.toml` の生成
 6. polkit 認可ルール `/etc/polkit-1/rules.d/50-mop.rules` の生成
 7. systemd サービス `mop.service` の登録と自動起動有効化

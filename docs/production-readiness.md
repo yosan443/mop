@@ -79,12 +79,15 @@ rustc/cargo 1.101.0、Node 20.20.2、pnpm 12.31.0、systemd 259.9 の環境で�
 
 - [x] **`manga` / `video` の既定データディレクトリ作成が未実装**
   - `scripts/build-deb.sh` (postinst) と `scripts/build-tarball.sh` (install.sh) に追加:
-    - `/var/lib/mop/manga/{incoming,output,unknown,work}` (`mop-plugin-manga` 所有 `0750`)
-    - `/var/lib/mop/video/{incoming,output,work}` (`mop-plugin-video` 所有 `0750`)
+    - `/var/lib/mop/manga/{incoming,output,unknown,work}` (`mop-plugin-manga:mop-ipc` 所有 `0750`)
+    - `/var/lib/mop/video/{incoming,output,work}` (`mop-plugin-video:mop-ipc` 所有 `0750`)
+    - `/var/lib/mop/downloads` (`mop-plugin-download:mop-ipc` 所有 `0750`)
+    - `/var/lib/mop/torrents/{output,state}` (`mop-plugin-torrent:mop-ipc` 所有 `0750`)
   - いずれも **未作成の場合のみ** `install -d` で作成し、既存データの移動・削除・再帰 chown は行わない
-- [x] `/var/lib/mop` の traverse 権限とプラグイン配置ツリーの所有権を修正
-  - `/var/lib/mop` を `0711 root:root` に変更 (`deploy/mop.service` に `StateDirectoryMode=0711` を追加し、起動ごとの再設定でも維持)
-  - `mop` postinst / install.sh の `chown -R mop:mop /var/lib/mop` を廃止し、`/var/lib/mop/plugins` は `0755 root:root` のまま維持 (provenance 検証の `root_owner=0` と一致させる)。`/var/lib/mop/backups`・`/var/log/mop` のみ非再帰で `mop:mop 0750`
+- [x] `/var/lib/mop` の所有権・traverse 権限とプラグイン配置ツリーの所有権を修正
+  - `/var/lib/mop` を `0711 mop:mop` に変更 (`deploy/mop.service` の `StateDirectory=mop` が起動時に設定する所有者と一致させ、デーモンが DB を書き込めるようにする)
+  - `/var/lib/mop/plugins` は `0755 root:root` のまま維持 (provenance 検証の `root_owner=0` と一致させる)。`/var/lib/mop/backups`・`/var/log/mop` は非再帰で `mop:mop 0750`
+  - プラグインデータディレクトリのグループ指定を、存在しない `mop-plugin-*` から実際に作成される共有グループ `mop-ipc` に修正 (`install -d -o mop-plugin-X -g mop-ipc -m 0750`)
   - `deploy/deb/postinst` (旧経路) も同じ方針に揃えた
 - [x] `scripts/build-deb.sh` / `scripts/build-tarball.sh` / `deploy/deb/postinst` の構文チェック (`bash -n`) とパッケージ再生成・スモークテスト (下記 2.6)
 - [x] README が参照していたルートの `config.toml.example` を追加（SPEC §6 の全設定キーと通知・Docker のコメント例を含む）

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue';
+import AppIcon from './AppIcon.vue';
 
 export interface LogLine {
   ts: string;
@@ -11,45 +12,35 @@ const props = defineProps<{
   resourceId: string;
 }>();
 
-// Ring buffer capacity: SPEC.md §11 (max 5000 lines in memory)
-// DOM rendering is optimized with windowing over the filtered items.
 const logs = ref<LogLine[]>([]);
 const autoScroll = ref(true);
 const levelFilter = ref<'ALL' | 'INFO' | 'WARN' | 'ERROR'>('ALL');
 const searchQuery = ref('');
 const logContainer = ref<HTMLElement | null>(null);
 const isConnected = ref(false);
-const maxRenderedLines = ref(1000); // Windowing rendering limit for ultra-smooth scrolling
+const maxRenderedLines = ref(1000);
 let eventSource: EventSource | null = null;
 let lastLogTimestamp: string | null = null;
 
 const filteredLogs = computed(() => {
-  return logs.value.filter(item => {
-    // Level filter
+  return logs.value.filter((item) => {
     if (levelFilter.value !== 'ALL') {
       const upper = item.line.toUpperCase();
       if (!upper.includes(`[${levelFilter.value}]`) && !upper.includes(levelFilter.value)) {
         return false;
       }
     }
-    // Search query
     if (searchQuery.value.trim() !== '') {
       const query = searchQuery.value.toLowerCase();
-      if (!item.line.toLowerCase().includes(query)) {
-        return false;
-      }
+      if (!item.line.toLowerCase().includes(query)) return false;
     }
     return true;
   });
 });
 
-// Windowed logs for DOM rendering: render up to maxRenderedLines to prevent DOM bloat
 const displayedLogs = computed(() => {
   const filtered = filteredLogs.value;
-  if (filtered.length <= maxRenderedLines.value) {
-    return filtered;
-  }
-  // Return the most recent slice
+  if (filtered.length <= maxRenderedLines.value) return filtered;
   return filtered.slice(filtered.length - maxRenderedLines.value);
 });
 
@@ -72,12 +63,9 @@ async function fetchInitialLogs() {
 }
 
 function connectLogStream() {
-  if (eventSource) {
-    eventSource.close();
-  }
+  if (eventSource) eventSource.close();
 
   let url = `/api/v1/resources/${encodeURIComponent(props.resourceId)}/logs/stream`;
-  // If reconnecting, pass since timestamp to prevent gap in logs
   if (lastLogTimestamp) {
     url += `?since=${encodeURIComponent(lastLogTimestamp)}`;
   }
@@ -92,13 +80,8 @@ function connectLogStream() {
       const logLine: LogLine = JSON.parse(e.data);
       logs.value.push(logLine);
       lastLogTimestamp = logLine.ts;
-      // Enforce max 5000 lines client memory limit matching server ring buffer
-      if (logs.value.length > 5000) {
-        logs.value.shift();
-      }
-      if (autoScroll.value) {
-        scrollToBottom();
-      }
+      if (logs.value.length > 5000) logs.value.shift();
+      if (autoScroll.value) scrollToBottom();
     } catch (err) {
       console.error('Failed to parse log line:', err);
     }
@@ -120,12 +103,11 @@ function scrollToBottom() {
 function handleScroll() {
   if (!logContainer.value) return;
   const { scrollTop, scrollHeight, clientHeight } = logContainer.value;
-  const isAtBottom = scrollHeight - scrollTop - clientHeight < 40;
-  autoScroll.value = isAtBottom;
+  autoScroll.value = scrollHeight - scrollTop - clientHeight < 40;
 }
 
 function downloadLogs() {
-  const content = filteredLogs.value.map(l => `[${l.ts}] [${l.stream}] ${l.line}`).join('\n');
+  const content = filteredLogs.value.map((l) => `[${l.ts}] [${l.stream}] ${l.line}`).join('\n');
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -151,45 +133,49 @@ onUnmounted(() => {
   }
 });
 
-watch(() => props.resourceId, () => {
-  logs.value = [];
-  lastLogTimestamp = null;
-  fetchInitialLogs();
-  connectLogStream();
-});
+watch(
+  () => props.resourceId,
+  () => {
+    logs.value = [];
+    lastLogTimestamp = null;
+    fetchInitialLogs();
+    connectLogStream();
+  }
+);
 </script>
 
 <template>
-  <div class="log-viewer-card card">
+  <div class="log-viewer-card">
     <div class="log-toolbar">
       <div class="toolbar-left">
         <div class="connection-badge" :class="isConnected ? 'connected' : 'disconnected'">
           <span class="dot"></span>
           {{ isConnected ? 'LIVE STREAM' : 'DISCONNECTED' }}
         </div>
-        <span class="log-count">{{ filteredLogs.length }} lines</span>
-        <span class="ring-buffer-notice">※ ダウンロードはリングバッファ内 (最大 5000 行) のみ対象</span>
+        <span class="log-count">{{ filteredLogs.length }} 行</span>
+        <span class="ring-buffer-notice">保持は最大 5000 行</span>
       </div>
 
       <div class="toolbar-right">
-        <!-- Search -->
-        <input
-          v-model="searchQuery"
-          type="text"
-          class="input search-input"
-          placeholder="ログを検索..."
-          id="log-search-input"
-        />
+        <div class="search-box">
+          <AppIcon name="search" :size="14" />
+          <input
+            v-model="searchQuery"
+            type="search"
+            class="input search-input"
+            placeholder="ログを検索"
+            aria-label="ログを検索"
+            id="log-search-input"
+          />
+        </div>
 
-        <!-- Level Filter -->
-        <select v-model="levelFilter" class="input level-select" id="log-level-select">
-          <option value="ALL">ALL LEVELS</option>
+        <select v-model="levelFilter" class="input level-select" id="log-level-select" aria-label="ログレベル">
+          <option value="ALL">すべて</option>
           <option value="INFO">INFO</option>
           <option value="WARN">WARN</option>
           <option value="ERROR">ERROR</option>
         </select>
 
-        <!-- Auto Scroll Toggle -->
         <button
           class="btn btn-sm"
           :class="autoScroll ? 'btn-primary' : 'btn-secondary'"
@@ -197,32 +183,31 @@ watch(() => props.resourceId, () => {
           @click="autoScroll = !autoScroll; if (autoScroll) scrollToBottom();"
           title="自動スクロール追従"
         >
-          ⬇️ 自動スクロール: {{ autoScroll ? 'ON' : 'OFF' }}
+          自動スクロール: {{ autoScroll ? 'ON' : 'OFF' }}
         </button>
 
-        <!-- Download Logs -->
         <button
           class="btn btn-sm btn-secondary"
           id="btn-download-logs"
           @click="downloadLogs"
-          title="ログをダウンロード (リングバッファ最大5000行)"
+          title="表示中のログをダウンロード"
         >
-          💾 保存
+          <AppIcon name="download" :size="14" />
+          保存
         </button>
 
-        <!-- Clear View -->
         <button
           class="btn btn-sm btn-secondary"
           id="btn-clear-logs"
           @click="clearLogs"
-          title="画面ログをクリア"
+          title="画面のログをクリア"
         >
-          🗑️ クリア
+          <AppIcon name="trash" :size="14" />
+          クリア
         </button>
       </div>
     </div>
 
-    <!-- Terminal Console Area -->
     <div
       ref="logContainer"
       class="terminal-container"
@@ -230,7 +215,7 @@ watch(() => props.resourceId, () => {
       @scroll="handleScroll"
     >
       <div v-if="filteredLogs.length === 0" class="empty-logs">
-        ログがありません (またはフィルタに一致しません)
+        表示できるログがありません
       </div>
       <div
         v-for="(item, idx) in displayedLogs"
@@ -250,35 +235,35 @@ watch(() => props.resourceId, () => {
 .log-viewer-card {
   display: flex;
   flex-direction: column;
-  height: 520px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  height: 540px;
+  background: var(--mop-surface);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-lg);
   overflow: hidden;
-  box-shadow: var(--shadow-sm);
 }
 
 .log-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--space-3) var(--space-4);
-  background: var(--color-surface-hover);
-  border-bottom: 1px solid var(--color-border);
-  gap: var(--space-3);
+  padding: 10px 14px;
+  background: var(--mop-surface-raised);
+  border-bottom: 1px solid var(--mop-border);
+  gap: 10px;
   flex-wrap: wrap;
 }
 
 .toolbar-left {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .toolbar-right {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -286,21 +271,21 @@ watch(() => props.resourceId, () => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.75rem;
+  font-size: 10.5px;
   font-weight: 700;
-  padding: 2px 8px;
-  border-radius: var(--radius-full);
-  letter-spacing: 0.05em;
+  padding: 3px 8px;
+  border-radius: var(--mop-radius-sm);
+  letter-spacing: 0.04em;
 }
 
 .connection-badge.connected {
-  background: rgba(16, 185, 129, 0.15);
-  color: var(--color-success);
+  background: var(--mop-success-soft);
+  color: var(--mop-success);
 }
 
 .connection-badge.disconnected {
-  background: rgba(239, 68, 68, 0.15);
-  color: var(--color-danger);
+  background: var(--mop-danger-soft);
+  color: var(--mop-danger);
 }
 
 .dot {
@@ -320,78 +305,109 @@ watch(() => props.resourceId, () => {
 }
 
 .log-count {
-  font-size: 0.8rem;
-  color: var(--color-text-muted);
+  font-size: 11.5px;
+  color: var(--mop-text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .ring-buffer-notice {
-  font-size: 0.75rem;
-  color: var(--color-warning);
-  background: rgba(245, 158, 11, 0.1);
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
+  font-size: 11px;
+  color: var(--mop-text-dim);
+}
+
+.search-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.search-box > :first-child {
+  position: absolute;
+  left: 9px;
+  color: var(--mop-text-dim);
+  pointer-events: none;
 }
 
 .search-input {
-  width: 180px;
-  padding: 4px 8px;
-  font-size: 0.85rem;
+  width: 170px;
+  padding-left: 28px;
+  font-size: 12.5px;
+  height: 32px;
 }
 
 .level-select {
-  padding: 4px 8px;
-  font-size: 0.85rem;
-  width: 130px;
+  width: 104px;
+  font-size: 12.5px;
+  height: 32px;
 }
 
 .terminal-container {
   flex: 1;
-  background: #090d16;
-  color: #e2e8f0;
-  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.82rem;
-  line-height: 1.5;
-  padding: var(--space-3) var(--space-4);
+  background: #0e110f;
+  color: #dfe5df;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 12px 14px;
   overflow-y: auto;
   white-space: pre-wrap;
-  word-break: break-all;
+  word-break: break-word;
 }
 
 .empty-logs {
-  color: #64748b;
+  color: #7c857d;
   text-align: center;
-  padding: var(--space-8);
-  font-style: italic;
+  padding: 40px 16px;
 }
 
 .log-row {
   display: flex;
-  gap: var(--space-2);
+  gap: 8px;
   margin-bottom: 2px;
 }
 
 .log-ts {
-  color: #64748b;
+  color: #6f7a71;
   flex-shrink: 0;
   user-select: none;
+  font-variant-numeric: tabular-nums;
 }
 
 .log-stream {
-  color: #38bdf8;
+  color: #86b4a2;
   flex-shrink: 0;
   user-select: none;
 }
 
 .stream-stderr .log-stream,
 .stream-stderr .log-text {
-  color: #f87171;
+  color: #e69a92;
 }
 
 .stream-journal .log-stream {
-  color: #a78bfa;
+  color: #a6b2c4;
 }
 
 .log-text {
   flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 760px) {
+  .log-viewer-card {
+    height: 460px;
+  }
+
+  .log-toolbar {
+    align-items: flex-start;
+  }
+
+  .search-input {
+    width: 140px;
+  }
+
+  .terminal-container {
+    font-size: 11.5px;
+  }
 }
 </style>

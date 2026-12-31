@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed } from 'vue';
+import AppIcon from './AppIcon.vue';
 
 const props = defineProps<{
   resourceId: string;
@@ -13,23 +14,20 @@ const emit = defineEmits<{
   (e: 'cancel'): void;
 }>();
 
-const loading = ref(false);
-const error = ref<string | null>(null);
-
-function actionTitle(action: string) {
+function actionLabel(action: string) {
   switch (action) {
-    case 'start': return '起動 (Start)';
-    case 'stop': return '停止 (Stop)';
-    case 'restart': return '再起動 (Restart)';
+    case 'start': return '起動';
+    case 'stop': return '停止';
+    case 'restart': return '再起動';
     default: return action;
   }
 }
 
 function actionDescription(action: string) {
   switch (action) {
-    case 'start': return `リソース「${props.resourceName}」を起動します。よろしいですか？`;
-    case 'stop': return `⚠️ リソース「${props.resourceName}」を停止します。サービスが利用不可になります。よろしいですか？`;
-    case 'restart': return `リソース「${props.resourceName}」を再起動します。一時的に接続が切断される可能性があります。`;
+    case 'start': return `リソース「${props.resourceName}」を起動します。`;
+    case 'stop': return `リソース「${props.resourceName}」を停止します。停止中はサービスを利用できなくなります。`;
+    case 'restart': return `リソース「${props.resourceName}」を再起動します。処理中の接続は一時的に切断される場合があります。`;
     default: return `リソース「${props.resourceName}」に対して ${action} を実行します。`;
   }
 }
@@ -45,99 +43,75 @@ const parsedContainers = computed<ContainerInfo[]>(() => {
   if (!props.labelsJson) return [];
   try {
     const val = JSON.parse(props.labelsJson);
-    if (Array.isArray(val.containers)) {
-      return val.containers;
-    }
-  } catch {}
+    if (Array.isArray(val.containers)) return val.containers;
+  } catch {
+    // Malformed display metadata shows no scope details.
+  }
   return [];
 });
 
-const managedContainers = computed(() => {
-  return parsedContainers.value.filter(c => c.is_managed);
-});
-
-const unmanagedContainers = computed(() => {
-  return parsedContainers.value.filter(c => !c.is_managed);
-});
-
-async function handleConfirm() {
-  loading.value = true;
-  error.value = null;
-  emit('confirm');
-}
+const managedContainers = computed(() => parsedContainers.value.filter((c) => c.is_managed));
+const unmanagedContainers = computed(() => parsedContainers.value.filter((c) => !c.is_managed));
 </script>
 
 <template>
-  <div class="modal-backdrop" @click.self="emit('cancel')">
-    <div class="modal-content card">
+  <div class="modal-backdrop" @click.self="emit('cancel')" role="presentation">
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="confirm-action-title">
       <div class="modal-header">
-        <h3 class="modal-title">リソース操作の確認: {{ actionTitle(action) }}</h3>
-        <button class="btn-close" @click="emit('cancel')">×</button>
+        <h3 class="modal-title" id="confirm-action-title">リソース操作の確認: {{ actionLabel(action) }}</h3>
+        <button class="btn-close" type="button" aria-label="閉じる" @click="emit('cancel')">
+          <AppIcon name="x" :size="18" />
+        </button>
       </div>
 
       <div class="modal-body">
         <p class="confirm-message">{{ actionDescription(action) }}</p>
-        
-        <div class="resource-target-box">
-          <div class="target-row">
-            <span class="target-label">対象 ID:</span>
-            <code class="target-val">{{ resourceId }}</code>
-          </div>
-          <div class="target-row">
-            <span class="target-label">対象名:</span>
-            <span class="target-val font-semibold">{{ resourceName }}</span>
-          </div>
-        </div>
 
-        <!-- Compose Container Scope Detail (SPEC §9.3 & 不変条件 §19) -->
+        <dl class="resource-target-box">
+          <div class="target-row">
+            <dt class="target-label">対象 ID</dt>
+            <dd class="target-val"><code>{{ resourceId }}</code></dd>
+          </div>
+          <div class="target-row">
+            <dt class="target-label">対象名</dt>
+            <dd class="target-val resource-name">{{ resourceName }}</dd>
+          </div>
+        </dl>
+
         <div v-if="parsedContainers.length > 0" class="compose-scope-box" id="compose-scope-box">
-          <h4 class="scope-title">Compose 操作スコープ (構成コンテナ)</h4>
+          <h4 class="scope-title">操作対象のコンテナ</h4>
 
-          <!-- Managed containers (Action Target) -->
-          <div class="scope-group managed-scope" id="scope-managed-containers">
+          <div class="scope-group" id="scope-managed-containers">
             <div class="scope-header">
-              <span class="scope-icon">🎯</span>
-              <strong>再起動される管理対象コンテナ ({{ managedContainers.length }}):</strong>
+              <span class="badge badge-success">管理対象</span>
+              <span>操作されるコンテナ ({{ managedContainers.length }})</span>
             </div>
             <ul class="container-list">
-              <li v-for="c in managedContainers" :key="c.name" class="container-item managed-item">
-                <span class="badge badge-success-sm">managed</span>
-                <span class="container-name font-mono">{{ c.name }}</span>
-                <span v-if="c.service" class="service-tag">({{ c.service }})</span>
+              <li v-for="c in managedContainers" :key="c.name" class="container-item">
+                <code class="container-name">{{ c.name }}</code>
+                <span v-if="c.service" class="service-tag">{{ c.service }}</span>
               </li>
             </ul>
           </div>
 
-          <!-- Unmanaged containers (Protected & Excluded) -->
-          <div v-if="unmanagedContainers.length > 0" class="scope-group unmanaged-scope" id="scope-unmanaged-containers">
+          <div v-if="unmanagedContainers.length > 0" class="scope-group" id="scope-unmanaged-containers">
             <div class="scope-header">
-              <span class="scope-icon">🛡️</span>
-              <strong>除外される未管理コンテナ (変更なし - {{ unmanagedContainers.length }}):</strong>
+              <span class="badge badge-neutral">保護</span>
+              <span>変更されない未管理コンテナ ({{ unmanagedContainers.length }})</span>
             </div>
             <ul class="container-list">
-              <li v-for="c in unmanagedContainers" :key="c.name" class="container-item unmanaged-item">
-                <span class="badge badge-neutral-sm">unmanaged</span>
-                <span class="container-name font-mono">{{ c.name }}</span>
-                <span v-if="c.service" class="service-tag">({{ c.service }})</span>
+              <li v-for="c in unmanagedContainers" :key="c.name" class="container-item">
+                <code class="container-name">{{ c.name }}</code>
+                <span v-if="c.service" class="service-tag">{{ c.service }}</span>
               </li>
             </ul>
-            <p class="scope-note">※ <code>mop.managed=true</code> が付与されていないコンテナは保護され、変更されません。</p>
+            <p class="scope-note"><code>mop.managed=true</code> が付いていないコンテナは保護され、変更されません。</p>
           </div>
-        </div>
-
-        <div v-if="error" class="alert alert-error">
-          {{ error }}
         </div>
       </div>
 
       <div class="modal-footer">
-        <button
-          type="button"
-          class="btn btn-secondary"
-          id="btn-cancel-action"
-          :disabled="loading"
-          @click="emit('cancel')"
-        >
+        <button type="button" class="btn btn-secondary" id="btn-cancel-action" @click="emit('cancel')">
           キャンセル
         </button>
         <button
@@ -145,11 +119,9 @@ async function handleConfirm() {
           class="btn"
           :class="action === 'stop' ? 'btn-danger' : 'btn-primary'"
           id="btn-confirm-action"
-          :disabled="loading"
-          @click="handleConfirm"
+          @click="emit('confirm')"
         >
-          <span v-if="loading" class="spinner"></span>
-          <span v-else>{{ actionTitle(action) }} を実行</span>
+          {{ actionLabel(action) }}を実行
         </button>
       </div>
     </div>
@@ -159,26 +131,22 @@ async function handleConfirm() {
 <style scoped>
 .modal-backdrop {
   position: fixed;
-  top: 0;
-  left: 0;
-  width: 100vw;
-  height: 100vh;
-  background: rgba(0, 0, 0, 0.65);
-  backdrop-filter: blur(4px);
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 1000;
-  padding: 1rem;
+  padding: 16px;
 }
 
 .modal-content {
   width: 100%;
   max-width: 520px;
-  background: var(--color-bg-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-xl);
+  background: var(--mop-surface-raised);
+  border: 1px solid var(--mop-border-strong);
+  border-radius: var(--mop-radius-lg);
+  box-shadow: var(--mop-shadow-modal);
   overflow: hidden;
   max-height: 90vh;
   display: flex;
@@ -189,176 +157,159 @@ async function handleConfirm() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 1.25rem 1.5rem;
-  border-bottom: 1px solid var(--color-border);
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--mop-border);
 }
 
 .modal-title {
   margin: 0;
-  font-size: 1.15rem;
-  font-weight: 600;
-  color: var(--color-text-primary);
+  font-size: 15px;
+  font-weight: 650;
 }
 
 .btn-close {
-  background: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  background: transparent;
   border: none;
-  font-size: 1.5rem;
-  line-height: 1;
-  color: var(--color-text-muted);
+  color: var(--mop-text-muted);
+  border-radius: var(--mop-radius);
   cursor: pointer;
-  padding: 0.25rem;
-  border-radius: var(--radius-sm);
 }
 
 .btn-close:hover {
-  color: var(--color-text-primary);
-  background: var(--color-bg-hover);
+  background: var(--mop-surface-hover);
+  color: var(--mop-text);
 }
 
 .modal-body {
-  padding: 1.5rem;
+  padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 16px;
   overflow-y: auto;
 }
 
 .confirm-message {
   margin: 0;
-  font-size: 0.95rem;
-  color: var(--color-text-primary);
-  line-height: 1.5;
+  font-size: 13.5px;
+  line-height: 1.65;
 }
 
 .resource-target-box {
-  background: var(--color-bg-elevated);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  padding: 0.85rem 1rem;
+  margin: 0;
+  background: var(--mop-bg);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius);
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
-  font-size: 0.85rem;
+  gap: 8px;
+  font-size: 12.5px;
 }
 
 .target-row {
   display: flex;
-  align-items: center;
-  gap: 0.5rem;
+  align-items: baseline;
+  gap: 10px;
 }
 
 .target-label {
-  color: var(--color-text-muted);
-  min-width: 60px;
+  color: var(--mop-text-muted);
+  min-width: 54px;
 }
 
 .target-val {
-  color: var(--color-text-primary);
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.resource-name {
+  font-weight: 600;
 }
 
 .compose-scope-box {
-  background: var(--color-bg-elevated);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  padding: 1rem;
+  background: var(--mop-bg);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius);
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 0.85rem;
+  gap: 14px;
 }
 
 .scope-title {
   margin: 0;
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: var(--color-text-primary);
+  font-size: 13px;
+  font-weight: 650;
 }
 
 .scope-group {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
-  font-size: 0.85rem;
+  gap: 8px;
+  font-size: 12.5px;
 }
 
 .scope-header {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
-  color: var(--color-text-primary);
+  gap: 8px;
 }
 
 .container-list {
   list-style: none;
-  padding: 0;
+  padding: 0 0 0 4px;
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
-  padding-left: 1.5rem;
+  gap: 6px;
 }
 
 .container-item {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  font-size: 0.85rem;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
-.badge-success-sm {
-  font-size: 0.7rem;
-  padding: 0.1rem 0.4rem;
-  background: rgba(16, 185, 129, 0.15);
-  color: #10b981;
-  border: 1px solid rgba(16, 185, 129, 0.3);
-  border-radius: 4px;
-}
-
-.badge-neutral-sm {
-  font-size: 0.7rem;
-  padding: 0.1rem 0.4rem;
-  background: rgba(148, 163, 184, 0.15);
-  color: #94a3b8;
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  border-radius: 4px;
+.container-name {
+  overflow-wrap: anywhere;
 }
 
 .service-tag {
-  color: var(--color-text-muted);
-  font-size: 0.8rem;
+  color: var(--mop-text-muted);
+  font-size: 11.5px;
 }
 
 .scope-note {
-  margin: 0.3rem 0 0 1.5rem;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
-}
-
-.font-semibold {
-  font-weight: 600;
-}
-
-.font-mono {
-  font-family: monospace;
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--mop-text-muted);
 }
 
 .modal-footer {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 0.75rem;
-  padding: 1.25rem 1.5rem;
-  border-top: 1px solid var(--color-border);
-  background: var(--color-bg-elevated);
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--mop-border);
+  background: var(--mop-surface);
 }
 
-.btn-danger {
-  background: var(--color-error);
-  color: white;
-  border: none;
-}
+@media (max-width: 480px) {
+  .modal-footer {
+    flex-direction: column-reverse;
+  }
 
-.btn-danger:hover:not(:disabled) {
-  filter: brightness(1.1);
+  .modal-footer .btn {
+    width: 100%;
+  }
 }
 </style>

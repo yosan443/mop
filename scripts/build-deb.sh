@@ -149,13 +149,14 @@ case "$1" in
         fi
 
         # Set permissions for state directories.
-        # /var/lib/mop must stay traversable (0711) for the dedicated plugin
-        # users, while /var/lib/mop/plugins remains root-owned (0755) so that
-        # the host provenance check keeps trusting packaged plugins. Never
-        # chown recursively: plugin data directories are owned by their own
-        # plugin users.
+        # /var/lib/mop is owned by mop (0711): the daemon can create its
+        # database while dedicated plugin users can traverse but not list it.
+        # /var/lib/mop/plugins remains root-owned (0755) so that the host
+        # provenance check keeps trusting packaged plugins. Never chown
+        # recursively: plugin data directories belong to plugin users.
         mkdir -p /var/lib/mop/plugins /var/lib/mop/backups /var/log/mop /etc/mop
-        chown root:root /var/lib/mop /var/lib/mop/plugins
+        chown mop:mop /var/lib/mop
+        chown root:root /var/lib/mop/plugins
         chmod 0755 /var/lib/mop/plugins
         chown mop:mop /var/lib/mop/backups /var/log/mop
         chmod 0711 /var/lib/mop
@@ -292,7 +293,7 @@ case "$1" in
                    /var/lib/mop/manga/unknown \
                    /var/lib/mop/manga/work; do
             if [ ! -d "$dir" ]; then
-                install -d -o mop-plugin-manga -g mop-plugin-manga -m 0750 "$dir"
+                install -d -o mop-plugin-manga -g mop-ipc -m 0750 "$dir"
             fi
         done
 
@@ -388,7 +389,7 @@ case "$1" in
                    /var/lib/mop/video/output \
                    /var/lib/mop/video/work; do
             if [ ! -d "$dir" ]; then
-                install -d -o mop-plugin-video -g mop-plugin-video -m 0750 "$dir"
+                install -d -o mop-plugin-video -g mop-ipc -m 0750 "$dir"
             fi
         done
 
@@ -475,7 +476,7 @@ case "$1" in
         # Create the default data directory only if it does not exist; never
         # recursively chown existing downloads.
         if [ ! -d /var/lib/mop/downloads ]; then
-            install -d -o mop-plugin-download -g mop-plugin-download -m 0750 /var/lib/mop/downloads
+            install -d -o mop-plugin-download -g mop-ipc -m 0750 /var/lib/mop/downloads
         fi
 
         chown -R root:root /var/lib/mop/plugins/mop.download
@@ -562,7 +563,7 @@ case "$1" in
         # existing torrent data.
         for dir in /var/lib/mop/torrents /var/lib/mop/torrents/output /var/lib/mop/torrents/state; do
             if [ ! -d "$dir" ]; then
-                install -d -o mop-plugin-torrent -g mop-plugin-torrent -m 0750 "$dir"
+                install -d -o mop-plugin-torrent -g mop-ipc -m 0750 "$dir"
             fi
         done
 

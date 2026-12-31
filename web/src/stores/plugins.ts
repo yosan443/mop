@@ -48,22 +48,78 @@ export interface SettingsDiff {
   items: SettingsDiffItem[];
 }
 
+export interface PluginNavConfig {
+  title: string;
+  icon: string;
+}
+
+export interface PluginUiConfig {
+  entry: string;
+  element: string;
+  routes?: string[];
+  nav?: PluginNavConfig | null;
+}
+
+export interface PluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  api_version: string;
+  ui?: PluginUiConfig | null;
+  backend?: { exec: string } | null;
+  capabilities?: Record<string, any>;
+  description?: string;
+}
+
+export function parsePluginManifest(plugin: PluginItem): PluginManifest | null {
+  if (!plugin.manifest_json) return null;
+  try {
+    return JSON.parse(plugin.manifest_json) as PluginManifest;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizePluginRoute(route: string): string {
+  const trimmed = route.trim();
+  if (!trimmed) return '';
+  const withSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return withSlash.length > 1 ? withSlash.replace(/\/+$/, '') : withSlash;
+}
+
+export function pluginRoutes(plugin: PluginItem): string[] {
+  const manifest = parsePluginManifest(plugin);
+  const routes = manifest?.ui?.routes ?? [];
+  return routes.map(normalizePluginRoute).filter((r) => r && r !== '/');
+}
+
+export function pluginPrimaryRoute(plugin: PluginItem): string | null {
+  return pluginRoutes(plugin)[0] ?? null;
+}
+
+export function resolvePluginByPath(plugins: PluginItem[], path: string): PluginItem | null {
+  const normalized = normalizePluginRoute(path);
+  for (const plugin of plugins) {
+    if (!plugin.enabled) continue;
+    if (!pluginRoutes(plugin).includes(normalized)) continue;
+    const manifest = parsePluginManifest(plugin);
+    if (manifest?.ui?.entry && manifest.ui.element) return plugin;
+  }
+  return null;
+}
+
+export function pluginHasUi(plugin: PluginItem): boolean {
+  const manifest = parsePluginManifest(plugin);
+  return !!manifest?.ui?.entry && !!manifest.ui.element;
+}
+
 export const usePluginStore = defineStore('plugins', () => {
   const plugins = ref<PluginItem[]>([]);
   const loading = ref(false);
   const error = ref<string | null>(null);
 
   const uiPlugins = computed(() => {
-    return plugins.value.filter((p) => {
-      if (!p.enabled) return false;
-      if (p.manifest_json) {
-        try {
-          const m = JSON.parse(p.manifest_json);
-          return !!(m.ui && m.ui.entry && m.ui.element);
-        } catch {}
-      }
-      return false;
-    });
+    return plugins.value.filter((p) => p.enabled && pluginHasUi(p));
   });
 
   async function fetchPlugins() {

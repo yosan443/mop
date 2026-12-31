@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { onMounted } from 'vue';
 import { useAuthStore } from './stores/auth';
+import { useThemeStore } from './stores/theme';
+
+useThemeStore();
 
 const authStore = useAuthStore();
 
@@ -14,7 +17,7 @@ onMounted(async () => {
 <template>
   <div v-if="!authStore.isInitialized" class="global-loading">
     <div class="spinner"></div>
-    <div class="loading-text">mop を読み込み中...</div>
+    <div class="loading-text">読み込み中...</div>
   </div>
   <router-view v-else />
 </template>
@@ -27,21 +30,21 @@ onMounted(async () => {
   align-items: center;
   justify-content: center;
   gap: 1.5rem;
-  background-color: var(--bg-app);
+  background: var(--mop-bg);
 }
 
 .spinner {
   width: 40px;
   height: 40px;
-  border: 3px solid var(--border-subtle);
-  border-top-color: var(--primary);
+  border: 2px solid var(--mop-border);
+  border-top-color: var(--mop-accent);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
 
 .loading-text {
   font-size: 0.875rem;
-  color: var(--text-muted);
+  color: var(--mop-text-muted);
   font-weight: 500;
 }
 

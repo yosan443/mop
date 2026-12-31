@@ -123,6 +123,29 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Verify postinst ownership and group settings. The shared mop-ipc group is
+# the primary group of every mop-plugin-* user; mop-plugin-* groups do not exist.
+echo "  Verifying postinst ownership and group settings..."
+dpkg-deb -e "${MOP_DEB}" "${TMP_DIR}/control-mop"
+MOP_POSTINST="${TMP_DIR}/control-mop/postinst"
+grep -qE '^[[:space:]]*chown mop:mop /var/lib/mop$' "${MOP_POSTINST}"
+if grep -qE '^[[:space:]]*chown root:root /var/lib/mop([[:space:]]|$)' "${MOP_POSTINST}"; then
+    echo "ERROR: mop postinst must not chown /var/lib/mop to root:root" >&2
+    exit 1
+fi
+grep -qE '^[[:space:]]*chown root:root /var/lib/mop/plugins$' "${MOP_POSTINST}"
+for spec in "manga:${MANGA_DEB}" "video:${VIDEO_DEB}" "download:${DOWNLOAD_DEB}" "torrent:${TORRENT_DEB}"; do
+    plugin="${spec%%:*}"
+    deb="${spec#*:}"
+    dpkg-deb -e "${deb}" "${TMP_DIR}/control-${plugin}"
+    plugin_postinst="${TMP_DIR}/control-${plugin}/postinst"
+    if grep -q -- '-g mop-plugin-' "${plugin_postinst}"; then
+        echo "ERROR: ${plugin} postinst references a non-existent mop-plugin-* group" >&2
+        exit 1
+    fi
+    grep -q -- '-g mop-ipc' "${plugin_postinst}"
+done
+
 # Extract all 5 packages
 dpkg-deb -x "${MOP_DEB}" "${TMP_DIR}"
 dpkg-deb -x "${MANGA_DEB}" "${TMP_DIR}"

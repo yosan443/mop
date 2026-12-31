@@ -1,30 +1,30 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useAuthStore } from '../stores/auth';
-import { usePluginStore, PluginItem, PluginRuntimeStatus } from '../stores/plugins';
-import PluginSettingsModal from '../components/PluginSettingsModal.vue';
+import {
+  usePluginStore,
+  PluginItem,
+  PluginRuntimeStatus,
+  parsePluginManifest,
+  pluginPrimaryRoute,
+} from '../stores/plugins';
 import PluginCapabilityModal from '../components/PluginCapabilityModal.vue';
+import AppShell from '../layouts/AppShell.vue';
+import PageHeader from '../components/PageHeader.vue';
+import AppIcon from '../components/AppIcon.vue';
 
 const authStore = useAuthStore();
 const pluginStore = usePluginStore();
-
 const isAdmin = computed(() => authStore.user?.role === 'admin');
-
-const selectedPluginForSettings = ref<PluginItem | null>(null);
-const showSettingsModal = ref(false);
 
 const selectedPluginForEnable = ref<PluginItem | null>(null);
 const showCapabilityModal = ref(false);
 const enableLoading = ref(false);
-
 const actionBanner = ref<{ type: 'success' | 'error'; text: string } | null>(null);
-
 let pollTimer: number | undefined;
 
 onMounted(() => {
   pluginStore.fetchPlugins();
-  // Bounded polling of the read-only GET /plugins list so status cards stay
-  // fresh without touching POST actions or the action rate limiter.
   pollTimer = window.setInterval(() => {
     if (!document.hidden && !pluginStore.loading) {
       void pluginStore.fetchPlugins();
@@ -40,18 +40,20 @@ onBeforeUnmount(() => {
 });
 
 function hasUi(plugin: PluginItem): boolean {
-  if (!plugin.manifest_json) return false;
-  try {
-    const m = JSON.parse(plugin.manifest_json);
-    return !!(m.ui && m.ui.entry && m.ui.element);
-  } catch {
-    return false;
-  }
+  const manifest = parsePluginManifest(plugin);
+  return !!(manifest?.ui && manifest.ui.entry && manifest.ui.element);
 }
 
-function openSettings(plugin: PluginItem) {
-  selectedPluginForSettings.value = plugin;
-  showSettingsModal.value = true;
+function uiRoute(plugin: PluginItem): string | null {
+  return pluginPrimaryRoute(plugin);
+}
+
+function pluginIcon(plugin: PluginItem): string {
+  return parsePluginManifest(plugin)?.ui?.nav?.icon ?? 'plugins';
+}
+
+function pluginDescription(plugin: PluginItem): string {
+  return parsePluginManifest(plugin)?.description ?? '';
 }
 
 function openEnableModal(plugin: PluginItem) {
@@ -68,15 +70,9 @@ async function handleConfirmEnable() {
   try {
     await pluginStore.enablePlugin(pluginId);
     showCapabilityModal.value = false;
-    actionBanner.value = {
-      type: 'success',
-      text: `プラグイン '${pluginId}' を有効化し、プロセスを起動しました`,
-    };
+    actionBanner.value = { type: 'success', text: `プラグイン ${pluginId} を有効化しました` };
   } catch (err: any) {
-    actionBanner.value = {
-      type: 'error',
-      text: err.message || 'プラグインの有効化に失敗しました',
-    };
+    actionBanner.value = { type: 'error', text: err.message || 'プラグインの有効化に失敗しました' };
   } finally {
     enableLoading.value = false;
   }
@@ -86,34 +82,21 @@ async function handleDisable(plugin: PluginItem) {
   actionBanner.value = null;
   try {
     await pluginStore.disablePlugin(plugin.id);
-    actionBanner.value = {
-      type: 'success',
-      text: `プラグイン '${plugin.id}' を無効化し、プロセスを停止しました`,
-    };
+    actionBanner.value = { type: 'success', text: `プラグイン ${plugin.id} を無効化しました` };
   } catch (err: any) {
-    actionBanner.value = {
-      type: 'error',
-      text: err.message || 'プラグインの無効化に失敗しました',
-    };
+    actionBanner.value = { type: 'error', text: err.message || 'プラグインの無効化に失敗しました' };
   }
 }
 
 function getStatusBadgeClass(state: string) {
   switch (state) {
-    case 'running':
-      return 'badge-success';
-    case 'enabled':
-      return 'badge-primary';
-    case 'degraded':
-      return 'badge-warning';
-    case 'disabled':
-      return 'badge-muted';
-    default:
-      return 'badge-neutral';
+    case 'running': return 'badge-success';
+    case 'enabled': return 'badge-primary';
+    case 'degraded': return 'badge-warning';
+    case 'disabled': return 'badge-muted';
+    default: return 'badge-neutral';
   }
 }
-
-// --- Runtime status card helpers (runtime_status from SDK `status` RPC) ---
 
 function runtimeDirs(status?: PluginRuntimeStatus | null): number {
   if (!status) return 0;
@@ -143,9 +126,7 @@ function runtimeHasData(status: PluginRuntimeStatus): boolean {
 
 function statusWatchingText(status: PluginRuntimeStatus): string {
   const dirs = runtimeDirs(status);
-  if (dirs > 0) {
-    return `監視中: ${dirs} ディレクトリ`;
-  }
+  if (dirs > 0) return `監視中: ${dirs} ディレクトリ`;
   return status.watching === true ? '監視中 (ディレクトリ未登録)' : '監視停止中';
 }
 
@@ -159,215 +140,163 @@ function utcText(ts?: string | null): string {
 </script>
 
 <template>
-  <div class="plugins-layout">
-    <!-- Header -->
-    <header class="app-header">
-      <div class="header-left">
-        <router-link to="/" class="btn btn-secondary btn-sm" id="btn-back-dashboard">
-          ← ダッシュボード
-        </router-link>
-        <div class="brand-title">
-          <span class="brand-icon">🧩</span>
-          <h2>プラグイン管理</h2>
-        </div>
+  <AppShell>
+    <div class="page plugins-page">
+      <PageHeader
+        title="プラグイン"
+        description="インストール済みプラグインの状態、権限、設定"
+      >
+        <template #actions>
+          <router-link to="/" class="btn btn-secondary btn-sm" id="btn-back-dashboard">概要に戻る</router-link>
+          <button
+            class="btn btn-secondary btn-sm"
+            :disabled="pluginStore.loading"
+            id="btn-refresh-plugins"
+            @click="pluginStore.refreshPlugins"
+          >
+            <AppIcon name="refresh" :size="14" />
+            再スキャン
+          </button>
+        </template>
+      </PageHeader>
+
+      <div v-if="actionBanner" class="alert" :class="`alert-${actionBanner.type}`" role="status">
+        <AppIcon :name="actionBanner.type === 'success' ? 'check' : 'warning'" :size="17" />
+        <span>{{ actionBanner.text }}</span>
       </div>
 
-      <div class="header-right">
-        <router-link
-          to="/jobs"
-          class="btn btn-secondary btn-sm"
-          id="nav-jobs"
-        >
-          📋 ジョブ
-        </router-link>
-        <button
-          class="btn btn-secondary btn-sm"
-          :disabled="pluginStore.loading"
-          @click="pluginStore.refreshPlugins"
-          id="btn-refresh-plugins"
-        >
-          🔄 再スキャン
-        </button>
-      </div>
-    </header>
-
-    <!-- Main Content -->
-    <main class="main-content">
-      <div v-if="actionBanner" class="banner" :class="`banner-${actionBanner.type}`">
-        {{ actionBanner.text }}
+      <div v-if="pluginStore.error" class="alert alert-error" role="alert">
+        <AppIcon name="warning" :size="17" />
+        <span>{{ pluginStore.error }}</span>
       </div>
 
-      <div v-if="pluginStore.error" class="banner banner-error">
-        {{ pluginStore.error }}
-      </div>
-
-      <div v-if="pluginStore.loading && !pluginStore.plugins.length" class="loading-state">
+      <div v-if="pluginStore.loading && !pluginStore.plugins.length" class="state-box">
         <div class="spinner"></div>
-        <p>プラグイン情報を読み込み中...</p>
+        <p>プラグインを読み込み中...</p>
       </div>
 
-      <div v-else-if="!pluginStore.plugins.length" class="empty-state">
-        <div class="empty-icon">📦</div>
-        <h3>インストールされたプラグインはありません</h3>
-        <p>プラグインディレクトリ (<code>/var/lib/mop/plugins</code>) に配置してください。</p>
+      <div v-else-if="!pluginStore.plugins.length" class="state-box">
+        <AppIcon name="plugins" :size="24" />
+        <p>インストールされたプラグインはありません</p>
       </div>
 
-      <div v-else class="plugins-grid" id="plugins-list">
-        <div
+      <div v-else class="plugin-list" id="plugins-list">
+        <article
           v-for="plugin in pluginStore.plugins"
           :key="plugin.id"
           class="plugin-card"
           :class="{ 'plugin-enabled': plugin.enabled }"
           :id="`plugin-card-${plugin.id.replaceAll('.', '-')}`"
         >
-          <div class="card-header">
-            <div class="plugin-title-group">
-              <span class="plugin-avatar">🧩</span>
-              <div>
+          <div class="plugin-main">
+            <span class="plugin-icon"><AppIcon :name="pluginIcon(plugin)" :size="18" /></span>
+            <div class="plugin-ident">
+              <div class="plugin-title-line">
                 <h3 class="plugin-name">{{ plugin.name }}</h3>
-                <span class="plugin-id">{{ plugin.id }}</span>
-              </div>
-            </div>
-            <div class="badge-group">
-              <span class="badge" :class="getStatusBadgeClass(plugin.state)">
-                {{ plugin.state.toUpperCase() }}
-              </span>
-              <span class="version-tag">v{{ plugin.version }}</span>
-            </div>
-          </div>
-
-          <!-- Permissions summary -->
-          <div class="card-body">
-            <div v-if="plugin.permissions?.length" class="perms-summary">
-              <span class="perms-label">付与権限:</span>
-              <div class="perms-tags">
-                <span
-                  v-for="perm in plugin.permissions"
-                  :key="`${perm.capability}:${perm.value_json}`"
-                  class="perm-tag"
-                >
-                  {{ perm.capability }}: {{ perm.value_json }}
+                <span class="version-tag">v{{ plugin.version }}</span>
+                <span class="badge" :class="getStatusBadgeClass(plugin.state)">
+                  {{ plugin.state.toUpperCase() }}
                 </span>
               </div>
-            </div>
+              <div class="plugin-id">{{ plugin.id }}</div>
+              <p v-if="pluginDescription(plugin)" class="plugin-desc">{{ pluginDescription(plugin) }}</p>
 
-            <!-- Runtime status card (optional; driven by runtime_status) -->
-            <div
-              v-if="runtimeSectionVisible(plugin)"
-              class="runtime-status"
-              data-test="runtime-status"
-            >
-              <div class="runtime-title">稼働状況</div>
-              <template v-if="plugin.runtime_status">
-                <div v-if="runtimeHasData(plugin.runtime_status)" class="runtime-line-group">
-                  <div
-                    v-if="showRuntimeWatching(plugin.runtime_status)"
-                    class="runtime-line"
-                    data-test="runtime-watching"
+              <details v-if="plugin.permissions?.length" class="plugin-details">
+                <summary>付与権限 ({{ plugin.permissions.length }})</summary>
+                <div class="perms-tags">
+                  <span
+                    v-for="perm in plugin.permissions"
+                    :key="`${perm.capability}:${perm.value_json}`"
+                    class="perm-tag"
                   >
-                    {{ statusWatchingText(plugin.runtime_status) }}
-                  </div>
-                  <div
-                    v-if="utcText(plugin.runtime_status.last_event_at)"
-                    class="runtime-line"
-                    data-test="runtime-last-event"
-                  >
-                    直近イベント (UTC): {{ utcText(plugin.runtime_status.last_event_at) }}
-                  </div>
-                  <div
-                    v-if="typeof plugin.runtime_status.files_processed === 'number'"
-                    class="runtime-line"
-                    data-test="runtime-processed"
-                  >
-                    処理済みファイル: {{ plugin.runtime_status.files_processed }}
-                    <span class="runtime-sub">(プロセス起動後)</span>
-                  </div>
-                  <div
-                    v-if="utcText(plugin.runtime_status.started_at)"
-                    class="runtime-line"
-                    data-test="runtime-started"
-                  >
-                    計測開始 (UTC): {{ utcText(plugin.runtime_status.started_at) }}
-                  </div>
-                  <div
-                    v-if="
-                      plugin.runtime_status.error &&
-                      !unsupportedRpcError(plugin.runtime_status.error)
-                    "
-                    class="runtime-line runtime-error"
-                    data-test="runtime-error"
-                  >
-                    ⚠ {{ plugin.runtime_status.error }}
-                  </div>
+                    {{ perm.capability }}: {{ perm.value_json }}
+                  </span>
                 </div>
-                <div v-else class="runtime-line runtime-muted" data-test="runtime-unavailable">
-                  このプラグインは稼働状況の詳細を提供していません。
+              </details>
+
+              <div v-if="runtimeSectionVisible(plugin)" class="runtime-status" data-test="runtime-status">
+                <div class="runtime-title">稼働状況</div>
+                <template v-if="plugin.runtime_status">
+                  <div v-if="runtimeHasData(plugin.runtime_status)" class="runtime-line-group">
+                    <div v-if="showRuntimeWatching(plugin.runtime_status)" data-test="runtime-watching">
+                      {{ statusWatchingText(plugin.runtime_status) }}
+                    </div>
+                    <div v-if="utcText(plugin.runtime_status.last_event_at)" data-test="runtime-last-event">
+                      直近イベント (UTC): {{ utcText(plugin.runtime_status.last_event_at) }}
+                    </div>
+                    <div
+                      v-if="typeof plugin.runtime_status.files_processed === 'number'"
+                      data-test="runtime-processed"
+                    >
+                      処理済みファイル: {{ plugin.runtime_status.files_processed }}
+                    </div>
+                    <div v-if="utcText(plugin.runtime_status.started_at)" data-test="runtime-started">
+                      計測開始 (UTC): {{ utcText(plugin.runtime_status.started_at) }}
+                    </div>
+                    <div
+                      v-if="plugin.runtime_status.error && !unsupportedRpcError(plugin.runtime_status.error)"
+                      class="runtime-line runtime-error"
+                      data-test="runtime-error"
+                    >
+                      {{ plugin.runtime_status.error }}
+                    </div>
+                  </div>
+                  <div v-else class="runtime-line runtime-muted" data-test="runtime-unavailable">
+                    このプラグインは稼働状況の詳細を提供していません。
+                  </div>
+                </template>
+                <div
+                  v-else-if="plugin.runtime_status_error"
+                  class="runtime-line runtime-warning"
+                  data-test="runtime-status-error"
+                >
+                  {{ plugin.runtime_status_error }}
                 </div>
-              </template>
-              <div
-                v-else-if="plugin.runtime_status_error"
-                class="runtime-line runtime-warning"
-                data-test="runtime-status-error"
-              >
-                ⚠ 稼働状況を取得できませんでした: {{ plugin.runtime_status_error }}
               </div>
             </div>
-          </div>
 
-          <!-- Actions -->
-          <div class="card-footer">
-            <div class="footer-left">
+            <div class="plugin-actions">
               <router-link
-                v-if="hasUi(plugin) && (plugin.state === 'running' || plugin.state === 'enabled')"
-                :to="`/plugins/${plugin.id}`"
+                v-if="hasUi(plugin) && uiRoute(plugin) && (plugin.state === 'running' || plugin.state === 'enabled')"
+                :to="uiRoute(plugin) || '/'"
                 class="btn btn-primary btn-sm"
                 :id="`btn-open-ui-${plugin.id.replaceAll('.', '-')}`"
               >
-                🖥️ UI を開く
+                開く
+                <AppIcon name="chevron-right" :size="14" />
               </router-link>
-            </div>
 
-            <div class="footer-right">
-              <button
+              <router-link
                 v-if="isAdmin"
+                :to="`/plugins/${encodeURIComponent(plugin.id)}`"
                 class="btn btn-secondary btn-sm"
-                @click="openSettings(plugin)"
                 :id="`btn-settings-${plugin.id.replaceAll('.', '-')}`"
               >
-                ⚙️ 設定
-              </button>
+                設定
+              </router-link>
 
               <button
                 v-if="isAdmin && !plugin.enabled"
-                class="btn btn-success btn-sm"
-                @click="openEnableModal(plugin)"
+                class="btn btn-secondary btn-sm"
                 :id="`btn-enable-${plugin.id.replaceAll('.', '-')}`"
+                @click="openEnableModal(plugin)"
               >
-                ▶ 有効化
+                有効化
               </button>
 
               <button
                 v-if="isAdmin && plugin.enabled"
-                class="btn btn-danger btn-sm"
-                @click="handleDisable(plugin)"
+                class="btn btn-ghost btn-sm btn-danger-text"
                 :id="`btn-disable-${plugin.id.replaceAll('.', '-')}`"
+                @click="handleDisable(plugin)"
               >
-                ⏹ 無効化
+                無効化
               </button>
             </div>
           </div>
-        </div>
+        </article>
       </div>
-    </main>
-
-    <!-- Modals -->
-    <PluginSettingsModal
-      v-if="selectedPluginForSettings"
-      :plugin="selectedPluginForSettings"
-      :is-open="showSettingsModal"
-      @close="showSettingsModal = false"
-      @applied="pluginStore.fetchPlugins"
-    />
+    </div>
 
     <PluginCapabilityModal
       v-if="selectedPluginForEnable"
@@ -377,274 +306,213 @@ function utcText(ts?: string | null): string {
       @close="showCapabilityModal = false"
       @confirm="handleConfirmEnable"
     />
-  </div>
+  </AppShell>
 </template>
 
 <style scoped>
-.plugins-layout {
-  min-height: 100vh;
-  background-color: var(--bg-app);
-  display: flex;
-  flex-direction: column;
+.plugins-page {
+  max-width: 1120px;
 }
 
-.app-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 1rem 2rem;
-  background-color: var(--bg-card);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 1.5rem;
-}
-
-.brand-title {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.brand-title h2 {
-  font-size: 1.25rem;
-  font-weight: 600;
-  margin: 0;
-}
-
-.main-content {
-  padding: 2rem;
-  max-width: 1200px;
-  margin: 0 auto;
-  width: 100%;
-  flex: 1;
-}
-
-.banner {
-  padding: 0.75rem 1.25rem;
-  border-radius: var(--radius-md);
-  margin-bottom: 1.5rem;
-  font-size: 0.875rem;
-}
-
-.banner-success {
-  background-color: rgba(34, 197, 94, 0.15);
-  border: 1px solid var(--success);
-  color: var(--success);
-}
-
-.banner-error {
-  background-color: rgba(239, 68, 68, 0.15);
-  border: 1px solid var(--danger);
-  color: var(--danger);
-}
-
-.loading-state,
-.empty-state {
+.state-box {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 4rem 2rem;
+  gap: 10px;
+  padding: 56px 20px;
   text-align: center;
-  color: var(--text-muted);
-}
-
-.empty-icon {
-  font-size: 3rem;
-  margin-bottom: 1rem;
+  color: var(--mop-text-muted);
+  background: var(--mop-surface);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-lg);
+  font-size: 13px;
 }
 
 .spinner {
-  width: 36px;
-  height: 36px;
-  border: 3px solid var(--border-subtle);
-  border-top-color: var(--primary);
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--mop-border);
+  border-top-color: var(--mop-accent);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
-  margin-bottom: 1rem;
 }
 
-.plugins-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-  gap: 1.5rem;
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.plugin-list {
+  display: flex;
+  flex-direction: column;
+  background: var(--mop-surface);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-lg);
+  overflow: hidden;
 }
 
 .plugin-card {
-  background-color: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  display: flex;
-  flex-direction: column;
-  transition: transform 0.15s ease, border-color 0.15s ease;
+  border-bottom: 1px solid var(--mop-border);
 }
 
-.plugin-card:hover {
-  border-color: rgba(255, 255, 255, 0.2);
+.plugin-card:last-child {
+  border-bottom: none;
 }
 
-.card-header {
-  padding: 1.25rem;
+.plugin-main {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
-  border-bottom: 1px solid var(--border-subtle);
+  gap: 14px;
+  padding: 16px;
 }
 
-.plugin-title-group {
+.plugin-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  border-radius: var(--mop-radius);
+  background: var(--mop-surface-raised);
+  border: 1px solid var(--mop-border);
+  color: var(--mop-text-muted);
+}
+
+.plugin-enabled .plugin-icon {
+  background: var(--mop-accent-soft);
+  border-color: transparent;
+  color: var(--mop-accent);
+}
+
+.plugin-ident {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plugin-title-line {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-}
-
-.plugin-avatar {
-  font-size: 1.75rem;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .plugin-name {
-  font-size: 1rem;
-  font-weight: 600;
+  font-size: 14.5px;
+  font-weight: 650;
   margin: 0;
 }
 
-.plugin-id {
-  font-size: 0.75rem;
-  font-family: monospace;
-  color: var(--text-muted);
-}
-
-.badge-group {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.35rem;
-}
-
 .version-tag {
-  font-size: 0.75rem;
-  color: var(--text-muted);
+  font-size: 11px;
+  color: var(--mop-text-dim);
+  font-family: var(--font-mono);
 }
 
-.card-body {
-  padding: 1rem 1.25rem;
-  flex: 1;
+.plugin-id {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--mop-text-dim);
 }
 
-.perms-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
+.plugin-desc {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--mop-text-muted);
+  line-height: 1.5;
 }
 
-.perms-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--text-muted);
+.plugin-details {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--mop-text-muted);
+}
+
+.plugin-details summary {
+  cursor: pointer;
+  width: fit-content;
+  font-size: 11.5px;
 }
 
 .perms-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 5px;
+  margin-top: 6px;
 }
 
 .perm-tag {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  font-size: 0.7rem;
-  font-family: monospace;
-  padding: 0.15rem 0.4rem;
-  border-radius: 4px;
-  color: var(--text-muted);
+  background: var(--mop-bg);
+  border: 1px solid var(--mop-border);
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  padding: 2px 6px;
+  border-radius: var(--mop-radius-sm);
+  color: var(--mop-text-muted);
 }
 
 .runtime-status {
-  margin-top: 0.9rem;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background-color: rgba(34, 197, 94, 0.05);
-  padding: 0.6rem 0.75rem;
+  margin-top: 8px;
   display: flex;
   flex-direction: column;
-  gap: 0.3rem;
+  gap: 3px;
+  padding: 8px 10px;
+  background: var(--mop-bg);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius);
+  font-size: 11.5px;
+  color: var(--mop-text-muted);
 }
 
 .runtime-title {
-  font-size: 0.7rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--mop-text-dim);
 }
 
-.runtime-line {
-  font-size: 0.78rem;
-  color: var(--text-base);
-  font-family: monospace;
-  word-break: break-all;
-}
-
-.runtime-sub {
-  color: var(--text-muted);
-  font-family: var(--font-sans, sans-serif);
-  font-size: 0.7rem;
+.runtime-line-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
 }
 
 .runtime-muted {
-  color: var(--text-muted);
+  color: var(--mop-text-dim);
 }
 
 .runtime-warning {
-  color: var(--warning);
+  color: var(--mop-warning);
+  overflow-wrap: anywhere;
 }
 
 .runtime-error {
-  color: var(--danger);
+  color: var(--mop-danger);
 }
 
-.card-footer {
-  padding: 0.875rem 1.25rem;
+.plugin-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  border-top: 1px solid var(--border-subtle);
-  background-color: rgba(0, 0, 0, 0.05);
+  gap: 7px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex: 0 0 auto;
 }
 
-.footer-right {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
+@media (max-width: 760px) {
+  .plugin-main {
+    flex-wrap: wrap;
+  }
 
-.btn-success {
-  background-color: #16a34a;
-  color: white;
-  border: none;
-}
-
-.btn-success:hover {
-  background-color: #15803d;
-}
-
-.btn-danger {
-  background-color: #dc2626;
-  color: white;
-  border: none;
-}
-
-.btn-danger:hover {
-  background-color: #b91c1c;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
+  .plugin-actions {
+    width: 100%;
+    padding-left: 48px;
+    justify-content: flex-start;
   }
 }
 </style>

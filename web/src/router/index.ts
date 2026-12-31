@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
+import { usePluginStore, resolvePluginByPath } from '../stores/plugins';
 import DashboardView from '../views/DashboardView.vue';
 import ResourceDetailView from '../views/ResourceDetailView.vue';
 import LoginView from '../views/LoginView.vue';
@@ -7,8 +8,11 @@ import SetupView from '../views/SetupView.vue';
 import RegisterView from '../views/RegisterView.vue';
 import UsersView from '../views/UsersView.vue';
 import PluginsView from '../views/PluginsView.vue';
+import PluginSettingsView from '../views/PluginSettingsView.vue';
 import PluginContainerView from '../views/PluginContainerView.vue';
 import JobsView from '../views/JobsView.vue';
+import HostSettingsView from '../views/HostSettingsView.vue';
+import BackupView from '../views/BackupView.vue';
 
 const routes: RouteRecordRaw[] = [
   {
@@ -39,12 +43,6 @@ const routes: RouteRecordRaw[] = [
     component: RegisterView,
   },
   {
-    path: '/settings/users',
-    name: 'users',
-    component: UsersView,
-    meta: { requiresAuth: true, requiresAdmin: true },
-  },
-  {
     path: '/jobs',
     name: 'jobs',
     component: JobsView,
@@ -54,17 +52,37 @@ const routes: RouteRecordRaw[] = [
     path: '/plugins',
     name: 'plugins',
     component: PluginsView,
-    meta: { requiresAuth: true },
+    meta: { requiresAuth: true, requiresAdmin: true },
   },
   {
     path: '/plugins/:id',
-    name: 'plugin-container',
-    component: PluginContainerView,
-    meta: { requiresAuth: true },
+    name: 'plugin-settings',
+    component: PluginSettingsView,
+    meta: { requiresAuth: true, requiresAdmin: true },
+  },
+  {
+    path: '/settings',
+    name: 'host-settings',
+    component: HostSettingsView,
+    meta: { requiresAuth: true, requiresAdmin: true },
+  },
+  {
+    path: '/settings/users',
+    name: 'users',
+    component: UsersView,
+    meta: { requiresAuth: true, requiresAdmin: true },
+  },
+  {
+    path: '/settings/backup',
+    name: 'backup',
+    component: BackupView,
+    meta: { requiresAuth: true, requiresAdmin: true },
   },
   {
     path: '/:pathMatch(.*)*',
-    redirect: '/',
+    name: 'plugin-route',
+    component: PluginContainerView,
+    meta: { requiresAuth: true },
   },
 ];
 
@@ -91,7 +109,6 @@ router.beforeEach(async (to) => {
     return true;
   }
 
-  // Setup is finished
   if (to.path === '/setup') {
     return isAuthenticated ? { path: '/' } : { path: '/login' };
   }
@@ -106,6 +123,16 @@ router.beforeEach(async (to) => {
 
   if (to.meta.requiresAdmin && !isAdmin) {
     return { path: '/' };
+  }
+
+  if (to.name === 'plugin-route') {
+    const pluginStore = usePluginStore();
+    if (pluginStore.plugins.length === 0) {
+      await pluginStore.fetchPlugins();
+    }
+    if (!resolvePluginByPath(pluginStore.plugins, to.path)) {
+      return { path: '/' };
+    }
   }
 
   return true;
