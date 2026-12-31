@@ -2,10 +2,12 @@ use mop_plugin_sdk::{
     DescribeResult, DoctorCheck, DoctorResult, InitializeParams, JobFinishedParams, JobLogParams,
     JobProgressParams, PluginJobInfo, RpcError, RpcNotification, RpcRequest, RpcResponse,
 };
+use std::collections::HashMap;
 use std::env;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -18,6 +20,7 @@ struct PluginState {
     plugin_id: String,
     host_socket: PathBuf,
     greeting: Arc<RwLock<String>>,
+    cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
 }
 
 #[tokio::main]
@@ -53,6 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         plugin_id,
         host_socket,
         greeting: Arc::new(RwLock::new("Hello from mop plugin!".to_string())),
+        cancels: Arc::new(Mutex::new(HashMap::new())),
     };
 
     loop {
@@ -180,10 +184,22 @@ async fn handle_connection(
                     .unwrap_or("hello.ping")
                     .to_string();
 
+                let cancel_token = Arc::new(AtomicBool::new(false));
+                {
+                    let mut cancels = state.cancels.lock().unwrap();
+                    cancels.insert(job_id.clone(), Arc::clone(&cancel_token));
+                }
                 let state_clone = state.clone();
+                let cleanup_state = state.clone();
                 let job_id_clone = job_id.clone();
+                let cleanup_job_id = job_id.clone();
                 tokio::spawn(async move {
-                    run_hello_job(state_clone, job_id_clone, job_type).await;
+                    run_hello_job(state_clone, job_id_clone, job_type, cancel_token).await;
+                    cleanup_state
+                        .cancels
+                        .lock()
+                        .unwrap()
+                        .remove(&cleanup_job_id);
                 });
 
                 RpcResponse::success(
@@ -192,7 +208,21 @@ async fn handle_connection(
                 )
             }
             "job.cancel" => {
-                RpcResponse::success(req.id, serde_json::json!({ "status": "canceled" }))
+                let params = req.params.clone().unwrap_or(serde_json::json!({}));
+                let job_id = params
+                    .get("job_id")
+                    .and_then(|j| j.as_str())
+                    .unwrap_or_default();
+                let cancels = state.cancels.lock().unwrap();
+                if let Some(token) = cancels.get(job_id) {
+                    token.store(true, Ordering::SeqCst);
+                    RpcResponse::success(req.id, serde_json::json!({ "status": "canceled" }))
+                } else {
+                    RpcResponse::error(
+                        req.id,
+                        RpcError::invalid_params(format!("Job '{job_id}' not found")),
+                    )
+                }
             }
             "shutdown" => {
                 let res = RpcResponse::success(req.id, serde_json::json!({ "status": "ok" }));
@@ -219,7 +249,12 @@ async fn handle_connection(
     Ok(())
 }
 
-async fn run_hello_job(state: PluginState, job_id: String, _job_type: String) {
+async fn run_hello_job(
+    state: PluginState,
+    job_id: String,
+    _job_type: String,
+    cancel_token: Arc<AtomicBool>,
+) {
     let host_socket = state.host_socket.clone();
     let current_greeting = {
         let g = state.greeting.read().await;
@@ -245,6 +280,10 @@ async fn run_hello_job(state: PluginState, job_id: String, _job_type: String) {
         );
         let _ = send_notif(&mut stream, notif1).await;
         tokio::time::sleep(Duration::from_millis(150)).await;
+        if cancel_token.load(Ordering::SeqCst) {
+            send_canceled(&mut stream, &job_id).await;
+            return;
+        }
 
         // 2. Log message
         let log_notif = RpcNotification::new(
@@ -261,6 +300,10 @@ async fn run_hello_job(state: PluginState, job_id: String, _job_type: String) {
         );
         let _ = send_notif(&mut stream, log_notif).await;
         tokio::time::sleep(Duration::from_millis(150)).await;
+        if cancel_token.load(Ordering::SeqCst) {
+            send_canceled(&mut stream, &job_id).await;
+            return;
+        }
 
         // 3. Progress 75%
         let notif2 = RpcNotification::new(
@@ -276,6 +319,10 @@ async fn run_hello_job(state: PluginState, job_id: String, _job_type: String) {
         );
         let _ = send_notif(&mut stream, notif2).await;
         tokio::time::sleep(Duration::from_millis(150)).await;
+        if cancel_token.load(Ordering::SeqCst) {
+            send_canceled(&mut stream, &job_id).await;
+            return;
+        }
 
         // 4. Finished (Success)
         let finished_notif = RpcNotification::new(
@@ -297,6 +344,35 @@ async fn run_hello_job(state: PluginState, job_id: String, _job_type: String) {
             host_socket.display()
         );
     }
+}
+
+async fn send_canceled(stream: &mut UnixStream, job_id: &str) {
+    let log_notif = RpcNotification::new(
+        "job.log",
+        Some(
+            serde_json::to_value(JobLogParams {
+                job_id: job_id.to_string(),
+                level: "warn".to_string(),
+                message: "Hello ping canceled by user".to_string(),
+                ts: chrono::Utc::now(),
+            })
+            .unwrap(),
+        ),
+    );
+    let _ = send_notif(stream, log_notif).await;
+    let finished_notif = RpcNotification::new(
+        "job.finished",
+        Some(
+            serde_json::to_value(JobFinishedParams {
+                job_id: job_id.to_string(),
+                status: "canceled".to_string(),
+                error: None,
+            })
+            .unwrap(),
+        ),
+    );
+    let _ = send_notif(stream, finished_notif).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
 }
 
 async fn send_notif(

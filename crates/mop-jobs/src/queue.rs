@@ -5,6 +5,20 @@ use sqlx::{Row, SqlitePool};
 use tokio::sync::broadcast;
 use ulid::Ulid;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteJobOutcome {
+    Deleted { kind: String, status: String },
+    NotFound,
+    Active { status: String },
+    NotificationPending,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClearJobsOutcome {
+    pub deleted: usize,
+    pub skipped: usize,
+}
+
 #[derive(Clone)]
 pub struct JobService {
     pool: SqlitePool,
@@ -399,5 +413,125 @@ impl JobService {
             .ok_or_else(|| AppError::NotFound(format!("Job {job_id}")))?;
         let _ = self.job_tx.send(updated.clone());
         Ok(Some(updated))
+    }
+
+    /// Delete a single terminal job and its events, refusing active jobs and
+    /// jobs with a pending notification outbox row.
+    pub async fn delete_terminal(&self, job_id: &str) -> Result<DeleteJobOutcome, AppError> {
+        let mut tx = self.pool.begin().await.map_err(|e| {
+            AppError::Database(format!("Failed to begin job deletion transaction: {e}"))
+        })?;
+
+        let row = sqlx::query(
+            "SELECT kind, status,
+                    EXISTS(SELECT 1 FROM notification_outbox WHERE job_id = jobs.id) AS has_outbox
+             FROM jobs WHERE id = ?",
+        )
+        .bind(job_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| {
+            AppError::Database(format!("Failed to load job {job_id} for deletion: {e}"))
+        })?;
+
+        let Some(row) = row else {
+            tx.rollback().await.map_err(|e| {
+                AppError::Database(format!("Failed to roll back job deletion: {e}"))
+            })?;
+            return Ok(DeleteJobOutcome::NotFound);
+        };
+
+        let kind: String = row.get("kind");
+        let status: String = row.get("status");
+        let has_outbox: i64 = row.get("has_outbox");
+
+        if !matches!(status.as_str(), "succeeded" | "failed" | "canceled") {
+            tx.rollback().await.map_err(|e| {
+                AppError::Database(format!("Failed to roll back job deletion: {e}"))
+            })?;
+            return Ok(DeleteJobOutcome::Active { status });
+        }
+        if has_outbox != 0 {
+            tx.rollback().await.map_err(|e| {
+                AppError::Database(format!("Failed to roll back job deletion: {e}"))
+            })?;
+            return Ok(DeleteJobOutcome::NotificationPending);
+        }
+
+        sqlx::query("DELETE FROM job_events WHERE job_id = ?")
+            .bind(job_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::Database(format!("Failed to delete job events: {e}")))?;
+
+        let res = sqlx::query(
+            "DELETE FROM jobs
+             WHERE id = ? AND status IN ('succeeded', 'failed', 'canceled')
+               AND NOT EXISTS (SELECT 1 FROM notification_outbox WHERE job_id = jobs.id)",
+        )
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::Database(format!("Failed to delete job {job_id}: {e}")))?;
+
+        if res.rows_affected() == 0 {
+            tx.rollback().await.map_err(|e| {
+                AppError::Database(format!("Failed to roll back job deletion: {e}"))
+            })?;
+            return Ok(DeleteJobOutcome::Active { status });
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(format!("Failed to commit job deletion: {e}")))?;
+
+        Ok(DeleteJobOutcome::Deleted { kind, status })
+    }
+
+    /// Delete all terminal jobs whose notification has already been delivered.
+    /// Active jobs and jobs with pending notification rows are skipped.
+    pub async fn clear_terminal(&self) -> Result<ClearJobsOutcome, AppError> {
+        let mut tx = self.pool.begin().await.map_err(|e| {
+            AppError::Database(format!(
+                "Failed to begin job history deletion transaction: {e}"
+            ))
+        })?;
+
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| AppError::Database(format!("Failed to count jobs: {e}")))?;
+
+        let ids: Vec<(String,)> = sqlx::query_as(
+            "SELECT id FROM jobs
+             WHERE status IN ('succeeded', 'failed', 'canceled')
+               AND NOT EXISTS (SELECT 1 FROM notification_outbox WHERE job_id = jobs.id)",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| AppError::Database(format!("Failed to list deletable jobs: {e}")))?;
+
+        for (job_id,) in &ids {
+            sqlx::query("DELETE FROM job_events WHERE job_id = ?")
+                .bind(job_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| AppError::Database(format!("Failed to delete job events: {e}")))?;
+            sqlx::query("DELETE FROM jobs WHERE id = ?")
+                .bind(job_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| AppError::Database(format!("Failed to delete job {job_id}: {e}")))?;
+        }
+
+        tx.commit().await.map_err(|e| {
+            AppError::Database(format!("Failed to commit job history deletion: {e}"))
+        })?;
+
+        let deleted = ids.len();
+        Ok(ClearJobsOutcome {
+            deleted,
+            skipped: (total.max(0) as usize).saturating_sub(deleted),
+        })
     }
 }

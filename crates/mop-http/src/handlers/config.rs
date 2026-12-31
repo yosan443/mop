@@ -6,7 +6,7 @@ use mop_core::error::{AppError, ErrorResponse};
 use mop_core::models::AuditResult;
 use mop_db::repos::AppSettingsRepo;
 use mop_jobs::{AuditLogger, AuditParams};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 use tracing::{error, info, warn};
@@ -401,6 +401,90 @@ async fn schedule_self_restart() -> bool {
         }
     });
     true
+}
+
+#[derive(Debug, Serialize)]
+pub struct SystemdCandidateDto {
+    pub name: String,
+    pub description: String,
+    pub load_state: String,
+    pub active_state: String,
+    pub sub_state: String,
+    pub allowlisted: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DockerCandidateDto {
+    pub name: String,
+    pub image: String,
+    pub state: String,
+    pub status: String,
+    pub allowlisted: bool,
+}
+
+fn candidate_error_response(err: AppError) -> (StatusCode, Json<ErrorResponse>) {
+    let status = match &err {
+        AppError::Forbidden(_) => StatusCode::FORBIDDEN,
+        AppError::RateLimitExceeded => StatusCode::TOO_MANY_REQUESTS,
+        AppError::Internal(_) => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, Json(ErrorResponse::from(err)))
+}
+
+/// GET /api/v1/config/candidates/systemd (Admin) - metadata-only unit
+/// discovery for the allowlist editor. Units remain unmanaged until the saved
+/// allowlist is applied.
+pub async fn list_systemd_candidates(
+    State(state): State<AppState>,
+    RequireAdmin(_admin): RequireAdmin,
+) -> Result<Json<Vec<SystemdCandidateDto>>, (StatusCode, Json<ErrorResponse>)> {
+    let candidates = state
+        .collector
+        .list_systemd_candidates()
+        .await
+        .map_err(candidate_error_response)?;
+    let allowlisted = &state.config.resources.systemd.units;
+    Ok(Json(
+        candidates
+            .into_iter()
+            .map(|c| SystemdCandidateDto {
+                allowlisted: allowlisted.iter().any(|u| u == &c.name),
+                name: c.name,
+                description: c.description,
+                load_state: c.load_state,
+                active_state: c.active_state,
+                sub_state: c.sub_state,
+            })
+            .collect(),
+    ))
+}
+
+/// GET /api/v1/config/candidates/docker (Admin) - metadata-only container
+/// discovery for the allowlist editor. Containers remain unmanaged until
+/// allowlisted or labeled mop.managed=true and the saved config is applied.
+pub async fn list_docker_candidates(
+    State(state): State<AppState>,
+    RequireAdmin(_admin): RequireAdmin,
+) -> Result<Json<Vec<DockerCandidateDto>>, (StatusCode, Json<ErrorResponse>)> {
+    let candidates = state
+        .collector
+        .list_docker_candidates()
+        .await
+        .map_err(candidate_error_response)?;
+    let allowlisted = &state.config.resources.docker.containers;
+    Ok(Json(
+        candidates
+            .into_iter()
+            .map(|c| DockerCandidateDto {
+                allowlisted: allowlisted.iter().any(|name| name == &c.name),
+                name: c.name,
+                image: c.image,
+                state: c.state,
+                status: c.status,
+            })
+            .collect(),
+    ))
 }
 
 /// POST /api/v1/restore (Admin, maintenance mode only).

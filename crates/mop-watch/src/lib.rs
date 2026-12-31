@@ -12,4 +12,7 @@ pub use docker::DockerCollector;
 pub use fake::FakeResourceCollector;
 pub use ring_buffer::ResourceLogBuffer;
 pub use systemd::SystemdCollector;
-pub use traits::{LogLine, ResourceCollector, ResourceDetail, ResourceEvent};
+pub use traits::{
+    DockerContainerCandidate, LogLine, ResourceCollector, ResourceDetail, ResourceEvent,
+    SystemdUnitCandidate,
+};

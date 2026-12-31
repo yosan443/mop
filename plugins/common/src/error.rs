@@ -12,6 +12,7 @@ pub enum Reason {
     UnsafePath,
     LimitExceeded,
     OutputExists,
+    Canceled,
 }
 
 impl Reason {
@@ -26,6 +27,7 @@ impl Reason {
             Reason::UnsafePath => "unsafe_path",
             Reason::LimitExceeded => "limit_exceeded",
             Reason::OutputExists => "output_exists",
+            Reason::Canceled => "canceled",
         }
     }
 }
@@ -57,6 +59,9 @@ pub enum ConvertError {
     #[error("output already exists")]
     OutputExists,
 
+    #[error("operation canceled")]
+    Canceled,
+
     #[error("conversion failed: {0}")]
     Convert(String),
 
@@ -75,6 +80,7 @@ impl ConvertError {
             ConvertError::LimitExceeded(_) => Reason::LimitExceeded,
             ConvertError::AnimatedNotSupported(_) => Reason::AnimatedNotSupported,
             ConvertError::OutputExists => Reason::OutputExists,
+            ConvertError::Canceled => Reason::Canceled,
             ConvertError::Convert(_) | ConvertError::Io(_) => Reason::ConvertError,
         }
     }

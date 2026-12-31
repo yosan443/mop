@@ -1,5 +1,5 @@
 use crate::ring_buffer::ResourceLogBuffer;
-use crate::traits::{LogLine, ResourceDetail, ResourceEvent};
+use crate::traits::{DockerContainerCandidate, LogLine, ResourceDetail, ResourceEvent};
 use bollard::container::{
     ListContainersOptions, LogsOptions, RestartContainerOptions, StartContainerOptions,
     StopContainerOptions,
@@ -143,6 +143,43 @@ impl DockerCollector {
                 });
             }
         });
+    }
+
+    pub async fn list_candidates(&self) -> Result<Vec<DockerContainerCandidate>, AppError> {
+        let Some(docker) = &self.docker else {
+            return Err(AppError::Internal(
+                "Docker daemon is not available; check that the service can access the Docker socket"
+                    .to_string(),
+            ));
+        };
+        let options = ListContainersOptions::<String> {
+            all: true,
+            ..Default::default()
+        };
+        let containers = docker
+            .list_containers(Some(options))
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to list docker containers: {e}")))?;
+
+        let mut candidates = Vec::new();
+        for c in containers {
+            let names = c.names.unwrap_or_default();
+            let Some(name) = names
+                .first()
+                .map(|n| n.trim_start_matches('/').to_string())
+                .filter(|n| !n.is_empty())
+            else {
+                continue;
+            };
+            candidates.push(DockerContainerCandidate {
+                name,
+                image: c.image.unwrap_or_default(),
+                state: c.state.unwrap_or_else(|| "unknown".to_string()),
+                status: c.status.unwrap_or_default(),
+            });
+        }
+        candidates.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(candidates)
     }
 
     pub async fn list_resources(&self) -> Result<Vec<Resource>, AppError> {

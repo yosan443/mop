@@ -1409,6 +1409,216 @@ async fn test_backup_api_rbac_and_execution() {
         .ends_with(".tar.zst"));
 }
 
+#[tokio::test]
+async fn test_job_history_delete_rbac_protections_and_audit() {
+    let (app, pool, _tmp) = setup_test_app().await;
+    let admin_cookie = register_first_admin_cookie(&app, "job_admin").await;
+    let operator_cookie =
+        create_user_and_login_cookie(&app, &admin_cookie, "job_operator", "operator").await;
+    let viewer_cookie =
+        create_user_and_login_cookie(&app, &admin_cookie, "job_viewer", "viewer").await;
+
+    insert_job_for_test(&pool, "job-ok", "succeeded").await;
+    insert_job_event_for_test(&pool, "job-ok").await;
+    insert_job_for_test(&pool, "job-outbox", "succeeded").await;
+    sqlx::query(
+        "INSERT INTO notification_outbox (id, job_id, created_at)
+         VALUES (?, ?, ?)",
+    )
+    .bind("outbox-1")
+    .bind("job-outbox")
+    .bind("2026-01-01T00:00:00Z")
+    .execute(&pool)
+    .await
+    .unwrap();
+    insert_job_for_test(&pool, "job-queued", "queued").await;
+    insert_job_for_test(&pool, "job-running", "running").await;
+    insert_job_for_test(&pool, "job-canceled", "canceled").await;
+    insert_job_event_for_test(&pool, "job-canceled").await;
+
+    // Unauthenticated and non-admin callers cannot delete history.
+    let (status, _) = api_call(&app, "DELETE", "/api/v1/jobs/job-ok", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = api_call(
+        &app,
+        "DELETE",
+        "/api/v1/jobs/job-ok",
+        Some(&viewer_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = api_call(
+        &app,
+        "DELETE",
+        "/api/v1/jobs/job-ok",
+        Some(&operator_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = api_call(&app, "DELETE", "/api/v1/jobs", Some(&viewer_cookie), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = api_call(&app, "DELETE", "/api/v1/jobs", Some(&operator_cookie), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Active jobs and jobs with pending notifications are protected.
+    let (status, body) = api_call(
+        &app,
+        "DELETE",
+        "/api/v1/jobs/job-queued",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
+    let (status, body) = api_call(
+        &app,
+        "DELETE",
+        "/api/v1/jobs/job-running",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
+    let (status, body) = api_call(
+        &app,
+        "DELETE",
+        "/api/v1/jobs/job-outbox",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
+
+    // Individual terminal deletion removes job_events and the job, then audits it.
+    let (status, body) = api_call(
+        &app,
+        "DELETE",
+        "/api/v1/jobs/job-ok",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "body: {body}");
+    assert_eq!(count_jobs_for_test(&pool, "job-ok").await, 0);
+    assert_eq!(count_job_events_for_test(&pool, "job-ok").await, 0);
+
+    let audits = AuditRepo::list(&pool).await.unwrap();
+    assert!(audits.iter().any(|a| {
+        a.action == "job.delete"
+            && a.resource_id.as_deref() == Some("job-ok")
+            && a.result == AuditResult::Success
+    }));
+
+    // Bulk deletion removes delivered terminal jobs only and reports skips.
+    let (status, body) = api_call(&app, "DELETE", "/api/v1/jobs", Some(&admin_cookie), None).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["deleted"], 1);
+    assert_eq!(body["skipped"], 3);
+    assert_eq!(count_jobs_for_test(&pool, "job-canceled").await, 0);
+    assert_eq!(count_job_events_for_test(&pool, "job-canceled").await, 0);
+    assert_eq!(count_jobs_for_test(&pool, "job-outbox").await, 1);
+    assert_eq!(count_jobs_for_test(&pool, "job-queued").await, 1);
+    assert_eq!(count_jobs_for_test(&pool, "job-running").await, 1);
+
+    let audits = AuditRepo::list(&pool).await.unwrap();
+    assert!(audits.iter().any(|a| {
+        a.action == "job.delete_history"
+            && a.resource_kind.as_deref() == Some("job")
+            && a.result == AuditResult::Success
+    }));
+    assert!(audits.iter().any(|a| a.action == "job.delete"));
+}
+
+#[tokio::test]
+async fn test_allowlist_candidate_apis_are_admin_only_and_metadata_only() {
+    let mut config = Config::default();
+    config.resources.systemd.units = vec!["caddy.service".to_string()];
+    config.resources.docker.containers = vec!["komga".to_string()];
+    let (app, _pool, _tmp) = setup_custom_app(config).await;
+
+    let admin_cookie = register_first_admin_cookie(&app, "cand_admin").await;
+    let operator_cookie =
+        create_user_and_login_cookie(&app, &admin_cookie, "cand_operator", "operator").await;
+    let viewer_cookie =
+        create_user_and_login_cookie(&app, &admin_cookie, "cand_viewer", "viewer").await;
+
+    for uri in [
+        "/api/v1/config/candidates/systemd",
+        "/api/v1/config/candidates/docker",
+    ] {
+        let (status, _) = api_call(&app, "GET", uri, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "uri: {uri}");
+        let (status, _) = api_call(&app, "GET", uri, Some(&viewer_cookie), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "uri: {uri}");
+        let (status, _) = api_call(&app, "GET", uri, Some(&operator_cookie), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "uri: {uri}");
+    }
+
+    let (status, systemd) = api_call(
+        &app,
+        "GET",
+        "/api/v1/config/candidates/systemd",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let systemd = systemd.as_array().unwrap();
+    let caddy = systemd
+        .iter()
+        .find(|c| c["name"] == "caddy.service")
+        .expect("caddy candidate present");
+    assert_eq!(caddy["allowlisted"], true);
+    assert_eq!(caddy["description"], "Caddy Web Server");
+    assert_eq!(caddy["active_state"], "active");
+    let mop_unit = systemd
+        .iter()
+        .find(|c| c["name"] == "mop.service")
+        .expect("mop candidate present");
+    assert_eq!(mop_unit["allowlisted"], false);
+    assert!(systemd.iter().any(|c| c["name"] == "postgresql.service"));
+
+    let (status, docker) = api_call(
+        &app,
+        "GET",
+        "/api/v1/config/candidates/docker",
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let docker = docker.as_array().unwrap();
+    let komga = docker
+        .iter()
+        .find(|c| c["name"] == "komga")
+        .expect("komga candidate present");
+    assert_eq!(komga["allowlisted"], true);
+    assert_eq!(komga["image"], "gotson/komga:latest");
+    let postgres = docker
+        .iter()
+        .find(|c| c["name"] == "postgres")
+        .expect("postgres candidate present");
+    assert_eq!(postgres["allowlisted"], false);
+    assert_eq!(postgres["state"], "exited");
+
+    // Candidate discovery must not register resources or expose logs/actions.
+    let (status, resources) =
+        api_call(&app, "GET", "/api/v1/resources", Some(&viewer_cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let resource_ids: Vec<&str> = resources
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .collect();
+    assert!(!resource_ids.contains(&"systemd:mop.service"));
+    assert!(!resource_ids.contains(&"systemd:postgresql.service"));
+    assert!(!resource_ids.contains(&"docker:postgres"));
+    assert!(!resource_ids.contains(&"docker:app-backup"));
+}
+
 const API_BACKEND_PY: &str = r#"#!/usr/bin/env python3
 import os, socket, json, sys
 
@@ -1528,6 +1738,128 @@ async fn api_call(
         api_body(res).await
     };
     (status, body)
+}
+
+async fn register_first_admin_cookie(app: &axum::Router, username: &str) -> String {
+    let res = app
+        .clone()
+        .oneshot(api_request(
+            "POST",
+            "/api/v1/auth/register",
+            None,
+            Some(serde_json::json!({
+                "username": username,
+                "password": "Password12345!",
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    res.headers()
+        .get(header::SET_COOKIE)
+        .expect("session cookie set")
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn create_user_and_login_cookie(
+    app: &axum::Router,
+    admin_cookie: &str,
+    username: &str,
+    role: &str,
+) -> String {
+    let (status, body) = api_call(
+        app,
+        "POST",
+        "/api/v1/users",
+        Some(admin_cookie),
+        Some(serde_json::json!({
+            "username": username,
+            "password": "Password12345!",
+            "role": role,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+
+    let res = app
+        .clone()
+        .oneshot(api_request(
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(serde_json::json!({
+                "username": username,
+                "password": "Password12345!",
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    res.headers()
+        .get(header::SET_COOKIE)
+        .expect("session cookie set")
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn insert_job_for_test(pool: &sqlx::SqlitePool, id: &str, status: &str) {
+    insert_plugin_job_for_test(pool, id, None, status).await;
+}
+
+async fn insert_plugin_job_for_test(
+    pool: &sqlx::SqlitePool,
+    id: &str,
+    plugin_id: Option<&str>,
+    status: &str,
+) {
+    sqlx::query(
+        "INSERT INTO jobs (id, kind, plugin_id, status, params_json, created_by, created_at, started_at, finished_at, error)
+         VALUES (?, ?, ?, ?, '{}', 'admin', ?, NULL, ?, NULL)",
+    )
+    .bind(id)
+    .bind("test.job")
+    .bind(plugin_id)
+    .bind(status)
+    .bind("2026-01-01T00:00:00Z")
+    .bind(if matches!(status, "succeeded" | "failed" | "canceled") {
+        Some("2026-01-01T00:01:00Z")
+    } else {
+        None
+    })
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn insert_job_event_for_test(pool: &sqlx::SqlitePool, job_id: &str) {
+    sqlx::query(
+        "INSERT INTO job_events (job_id, seq, ts, level, message, data_json)
+         VALUES (?, 1, ?, 'info', 'done', NULL)",
+    )
+    .bind(job_id)
+    .bind("2026-01-01T00:01:00Z")
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn count_jobs_for_test(pool: &sqlx::SqlitePool, id: &str) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE id = ?")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn count_job_events_for_test(pool: &sqlx::SqlitePool, job_id: &str) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM job_events WHERE job_id = ?")
+        .bind(job_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 fn write_api_plugin(plugins_dir: &std::path::Path, id: &str, jobs: &[&str]) {
@@ -1853,4 +2185,174 @@ async fn test_live_plugin_autoapproval_status_and_safe_apply() {
         None,
     )
     .await;
+}
+
+#[tokio::test]
+async fn test_job_cancel_api_rbac_forwarding_and_audit() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let plugins_dir = tmp_dir.path().join("plugins");
+    let run_dir = tmp_dir.path().join("run");
+    let socket_dir = run_dir.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::create_dir_all(&socket_dir).unwrap();
+
+    let mut config = Config::default();
+    config.plugins.dir = plugins_dir;
+    config.plugins.run_dir = run_dir;
+
+    let (app, pool, _db_tmp) = setup_custom_app(config).await;
+    let admin_cookie = register_first_admin_cookie(&app, "admin").await;
+    let operator_cookie =
+        create_user_and_login_cookie(&app, &admin_cookie, "operator1", "operator").await;
+    let viewer_cookie =
+        create_user_and_login_cookie(&app, &admin_cookie, "viewer1", "viewer").await;
+
+    insert_plugin_job_for_test(&pool, "job-terminal", Some("mop.mock"), "succeeded").await;
+    insert_plugin_job_for_test(&pool, "job-host", None, "running").await;
+    insert_plugin_job_for_test(&pool, "job-orphan", Some("mop.gone"), "running").await;
+    insert_plugin_job_for_test(&pool, "job-mock", Some("mop.mock"), "running").await;
+    insert_plugin_job_for_test(&pool, "job-unsupported", Some("mop.nosupport"), "running").await;
+
+    // Unauthenticated and viewer requests are rejected before touching the job.
+    let (status, _) = api_call(&app, "POST", "/api/v1/jobs/job-mock/cancel", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = api_call(
+        &app,
+        "POST",
+        "/api/v1/jobs/job-mock/cancel",
+        Some(&viewer_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Terminal jobs and host-executed jobs are not cancellable.
+    let (status, body) = api_call(
+        &app,
+        "POST",
+        "/api/v1/jobs/job-terminal/cancel",
+        Some(&operator_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
+    let (status, body) = api_call(
+        &app,
+        "POST",
+        "/api/v1/jobs/job-host/cancel",
+        Some(&operator_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
+
+    // Missing plugin socket: finalized immediately as canceled.
+    let (status, body) = api_call(
+        &app,
+        "POST",
+        "/api/v1/jobs/job-orphan/cancel",
+        Some(&operator_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "body: {body}");
+    assert_eq!(body["job_id"], "job-orphan");
+    assert_eq!(body["status"], "canceled");
+    let orphan_status: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id = ?")
+        .bind("job-orphan")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(orphan_status, "canceled");
+
+    // Mock plugin that accepts job.cancel.
+    let mock_socket = socket_dir.join("mop.mock.sock");
+    let mock_listener = tokio::net::UnixListener::bind(&mock_socket).unwrap();
+    let mock_task = tokio::spawn(async move {
+        let (stream, _) = mock_listener.accept().await.unwrap();
+        let (reader, mut writer) = stream.into_split();
+        let mut line = String::new();
+        BufReader::new(reader).read_line(&mut line).await.unwrap();
+        let request: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(request["method"], "job.cancel");
+        assert_eq!(request["params"]["job_id"], "job-mock");
+        writer
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"status\":\"canceled\"}}\n")
+            .await
+            .unwrap();
+    });
+
+    // Operator can request cancellation of a job created by someone else.
+    let (status, body) = api_call(
+        &app,
+        "POST",
+        "/api/v1/jobs/job-mock/cancel",
+        Some(&operator_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "body: {body}");
+    assert_eq!(body["job_id"], "job-mock");
+    assert_eq!(body["status"], "cancel_requested");
+    tokio::time::timeout(std::time::Duration::from_secs(2), mock_task)
+        .await
+        .expect("mock plugin received job.cancel")
+        .unwrap();
+    let mock_status: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id = ?")
+        .bind("job-mock")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        mock_status, "running",
+        "host must wait for plugin job.finished before finalizing"
+    );
+
+    // A plugin without job.cancel support yields 409.
+    let unsupported_socket = socket_dir.join("mop.nosupport.sock");
+    let unsupported_listener = tokio::net::UnixListener::bind(&unsupported_socket).unwrap();
+    let unsupported_task = tokio::spawn(async move {
+        let (stream, _) = unsupported_listener.accept().await.unwrap();
+        let (reader, mut writer) = stream.into_split();
+        let mut line = String::new();
+        BufReader::new(reader).read_line(&mut line).await.unwrap();
+        writer
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}\n")
+            .await
+            .unwrap();
+    });
+    let (status, body) = api_call(
+        &app,
+        "POST",
+        "/api/v1/jobs/job-unsupported/cancel",
+        Some(&operator_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
+    tokio::time::timeout(std::time::Duration::from_secs(2), unsupported_task)
+        .await
+        .expect("mock plugin received job.cancel")
+        .unwrap();
+
+    // Cancellation attempts are audited with success and failure results.
+    let events = AuditRepo::list(&pool).await.unwrap();
+    let cancel_events: Vec<_> = events.iter().filter(|e| e.action == "job.cancel").collect();
+    assert!(cancel_events.iter().any(|e| {
+        e.result == AuditResult::Success
+            && e.detail_json
+                .as_deref()
+                .is_some_and(|d| d.contains("cancel_requested"))
+    }));
+    assert!(cancel_events.iter().any(|e| {
+        e.result == AuditResult::Success
+            && e.detail_json
+                .as_deref()
+                .is_some_and(|d| d.contains("canceled_plugin_not_running"))
+    }));
+    assert!(cancel_events
+        .iter()
+        .any(|e| e.result == AuditResult::Failure));
 }

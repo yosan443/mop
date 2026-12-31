@@ -7,6 +7,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::error::ConvertError;
+use crate::permissions;
 
 fn tmp_name() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -56,6 +57,7 @@ fn write_zip(source_dir: &Path, dest_file: &Path) -> Result<(), ConvertError> {
 
     zip.finish()
         .map_err(|e| ConvertError::Convert(e.to_string()))?;
+    permissions::set_file_readable(dest_file)?;
     Ok(())
 }
 
@@ -93,7 +95,7 @@ pub fn stage_cbz(
     output_dir: &Path,
     output_name: &str,
 ) -> Result<StagedCbz, ConvertError> {
-    fs::create_dir_all(output_dir)?;
+    permissions::create_dir_all_readable(output_dir)?;
     let final_path = output_dir.join(output_name);
     let temp_path = output_dir.join(tmp_name());
     if let Err(e) = write_zip(source_dir, &temp_path) {
@@ -236,6 +238,49 @@ mod tests {
             .starts_with(".mop-manga-tmp")));
         committed.finalize().unwrap();
         assert_eq!(read(committed.final_path()), temp_bytes);
+    }
+
+    #[test]
+    fn staged_and_final_cbz_and_created_output_dirs_are_readable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        source_dir_with(&src, "1.txt", b"page one");
+
+        let out_dir = dir.path().join("new").join("out");
+        let staged = stage_cbz(&src, &out_dir, "Series v1.cbz").unwrap();
+        assert_eq!(
+            fs::metadata(&out_dir).unwrap().permissions().mode() & 0o777,
+            permissions::PUBLIC_DIR_MODE
+        );
+        assert_eq!(
+            fs::metadata(dir.path().join("new"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            permissions::PUBLIC_DIR_MODE
+        );
+        assert_eq!(
+            fs::metadata(staged.temp_path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            permissions::PUBLIC_FILE_MODE
+        );
+
+        let committed = activate(staged, false).unwrap();
+        assert_eq!(
+            fs::metadata(committed.final_path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            permissions::PUBLIC_FILE_MODE
+        );
+        committed.finalize().unwrap();
     }
 
     #[test]

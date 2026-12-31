@@ -288,7 +288,9 @@ async fn handle_job_submit(req: RpcRequest, state: &PluginState) -> RpcResponse 
     }
 
     let state_clone = state.clone();
+    let cleanup_state = state.clone();
     let job_id_clone = job_id.clone();
+    let cleanup_job_id = job_id.clone();
     let job_params = params.get("params").cloned().unwrap_or(params.clone());
 
     tokio::spawn(async move {
@@ -300,7 +302,7 @@ async fn handle_job_submit(req: RpcRequest, state: &PluginState) -> RpcResponse 
                 run_batch_job(state_clone, job_id_clone, job_params, cancel_token).await;
             }
             "video.inspect" => {
-                run_inspect_job(state_clone, job_id_clone, job_params).await;
+                run_inspect_job(state_clone, job_id_clone, job_params, cancel_token).await;
             }
             other => {
                 warn!("Unknown job_type: {other}");
@@ -313,6 +315,11 @@ async fn handle_job_submit(req: RpcRequest, state: &PluginState) -> RpcResponse 
                 .await;
             }
         }
+        cleanup_state
+            .cancels
+            .lock()
+            .unwrap()
+            .remove(&cleanup_job_id);
     });
 
     RpcResponse::success(
@@ -344,7 +351,7 @@ async fn run_convert_job(
     state: PluginState,
     job_id: String,
     params: serde_json::Value,
-    _cancel_token: Arc<AtomicBool>,
+    cancel_token: Arc<AtomicBool>,
 ) {
     let host_socket = state.host_socket.clone();
 
@@ -404,30 +411,34 @@ async fn run_convert_job(
 
     let input_clone = input.clone();
     let cfg_clone = cfg.clone();
+    let cancel_for_convert = Arc::clone(&cancel_token);
 
-    let res =
-        tokio::task::spawn_blocking(move || video::convert_one(&input_clone, &cfg_clone, &opts))
-            .await
-            .unwrap_or_else(|e| VideoResult {
-                status: "failed",
-                reason: None,
-                output: None,
-                outputs: Vec::new(),
-                error: Some(format!("Join error: {e}")),
-            });
+    let res = tokio::task::spawn_blocking(move || {
+        video::convert_one_cancellable(&input_clone, &cfg_clone, &opts, &cancel_for_convert)
+    })
+    .await
+    .unwrap_or_else(|e| VideoResult {
+        status: "failed",
+        reason: None,
+        output: None,
+        outputs: Vec::new(),
+        error: Some(format!("Join error: {e}")),
+    });
 
     let log_line = format_video_log(
         &res,
         params.get("input").and_then(|p| p.as_str()).unwrap_or(""),
     );
-    let level = if res.status == "failed" {
-        "error"
-    } else {
-        "info"
+    let level = match res.status {
+        "failed" => "error",
+        "canceled" => "warn",
+        _ => "info",
     };
     let _ = send_log(&host_socket, &job_id, level, log_line).await;
 
-    if res.status == "success" {
+    if res.status == "canceled" {
+        let _ = send_finished(&host_socket, &job_id, "canceled", None).await;
+    } else if res.status == "success" {
         let _ = send_progress(&host_socket, &job_id, 100, "Transcode finished".to_string()).await;
         let _ = send_finished(&host_socket, &job_id, "completed", None).await;
     } else if res.status == "skipped" {
@@ -526,9 +537,15 @@ async fn run_batch_job(
         };
         let cfg_clone = cfg.clone();
         let file_clone = file.clone();
+        let cancel_for_convert = Arc::clone(&cancel_token);
 
         let res = tokio::task::spawn_blocking(move || {
-            crate::dispatch::process(&file_clone, &cfg_clone, &opts)
+            crate::dispatch::process_cancellable(
+                &file_clone,
+                &cfg_clone,
+                &opts,
+                &cancel_for_convert,
+            )
         })
         .await
         .unwrap_or_else(|e| VideoResult {
@@ -539,16 +556,21 @@ async fn run_batch_job(
             error: Some(format!("Task panic: {e}")),
         });
 
-        processed += 1;
-        let pct = ((processed as f64 / total.max(1) as f64) * 100.0) as u8;
-
         let log_line = format_video_log(&res, &file.display().to_string());
-        let level = if res.status == "failed" {
-            "error"
-        } else {
-            "info"
+        let level = match res.status {
+            "failed" => "error",
+            "canceled" => "warn",
+            _ => "info",
         };
         let _ = send_log(&host_socket, &job_id, level, log_line).await;
+
+        if res.status == "canceled" {
+            let _ = send_finished(&host_socket, &job_id, "canceled", None).await;
+            return;
+        }
+
+        processed += 1;
+        let pct = ((processed as f64 / total.max(1) as f64) * 100.0) as u8;
         let _ = send_progress(
             &host_socket,
             &job_id,
@@ -561,8 +583,24 @@ async fn run_batch_job(
     let _ = send_finished(&host_socket, &job_id, "completed", None).await;
 }
 
-async fn run_inspect_job(state: PluginState, job_id: String, params: serde_json::Value) {
+async fn run_inspect_job(
+    state: PluginState,
+    job_id: String,
+    params: serde_json::Value,
+    cancel_token: Arc<AtomicBool>,
+) {
     let host_socket = state.host_socket.clone();
+    if cancel_token.load(Ordering::SeqCst) {
+        let _ = send_log(
+            &host_socket,
+            &job_id,
+            "warn",
+            "Inspection canceled by user".to_string(),
+        )
+        .await;
+        let _ = send_finished(&host_socket, &job_id, "canceled", None).await;
+        return;
+    }
 
     let input = match params.get("input").and_then(|p| p.as_str()) {
         Some(p) => PathBuf::from(p),
@@ -591,6 +629,18 @@ async fn run_inspect_job(state: PluginState, job_id: String, params: serde_json:
     let inspect_res =
         tokio::task::spawn_blocking(move || inspect::inspect(&input_clone, password.as_deref()))
             .await;
+
+    if cancel_token.load(Ordering::SeqCst) {
+        let _ = send_log(
+            &host_socket,
+            &job_id,
+            "warn",
+            "Inspection canceled by user".to_string(),
+        )
+        .await;
+        let _ = send_finished(&host_socket, &job_id, "canceled", None).await;
+        return;
+    }
 
     match inspect_res {
         Ok(Ok(info)) => {

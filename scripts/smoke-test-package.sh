@@ -134,6 +134,10 @@ if grep -qE '^[[:space:]]*chown root:root /var/lib/mop([[:space:]]|$)' "${MOP_PO
     exit 1
 fi
 grep -qE '^[[:space:]]*chown root:root /var/lib/mop/plugins$' "${MOP_POSTINST}"
+grep -qE '^[[:space:]]*chmod 0660 /etc/mop/config.toml$' "${MOP_POSTINST}"
+grep -qE '^[[:space:]]*chown root:mop /etc/mop/config.toml$' "${MOP_POSTINST}"
+grep -qE 'getent group docker' "${MOP_POSTINST}"
+grep -qE 'adduser mop docker' "${MOP_POSTINST}"
 for spec in "manga:${MANGA_DEB}" "video:${VIDEO_DEB}" "download:${DOWNLOAD_DEB}" "torrent:${TORRENT_DEB}"; do
     plugin="${spec%%:*}"
     deb="${spec#*:}"

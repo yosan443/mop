@@ -1,5 +1,8 @@
 use crate::ring_buffer::ResourceLogBuffer;
-use crate::traits::{LogLine, ResourceCollector, ResourceDetail, ResourceEvent};
+use crate::traits::{
+    DockerContainerCandidate, LogLine, ResourceCollector, ResourceDetail, ResourceEvent,
+    SystemdUnitCandidate,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use mop_core::error::AppError;
@@ -739,5 +742,74 @@ impl ResourceCollector for FakeResourceCollector {
 
     fn subscribe_events(&self) -> broadcast::Receiver<ResourceEvent> {
         self.event_tx.subscribe()
+    }
+
+    async fn list_systemd_candidates(&self) -> Result<Vec<SystemdUnitCandidate>, AppError> {
+        Ok(vec![
+            SystemdUnitCandidate {
+                name: "caddy.service".to_string(),
+                description: "Caddy Web Server".to_string(),
+                load_state: "loaded".to_string(),
+                active_state: "active".to_string(),
+                sub_state: "running".to_string(),
+            },
+            SystemdUnitCandidate {
+                name: "nginx.service".to_string(),
+                description: "Nginx Reverse Proxy".to_string(),
+                load_state: "loaded".to_string(),
+                active_state: "active".to_string(),
+                sub_state: "running".to_string(),
+            },
+            SystemdUnitCandidate {
+                name: "mop.service".to_string(),
+                description: "mop administration console".to_string(),
+                load_state: "loaded".to_string(),
+                active_state: "active".to_string(),
+                sub_state: "running".to_string(),
+            },
+            SystemdUnitCandidate {
+                name: "postgresql.service".to_string(),
+                description: "PostgreSQL database server".to_string(),
+                load_state: "loaded".to_string(),
+                active_state: "inactive".to_string(),
+                sub_state: "dead".to_string(),
+            },
+            SystemdUnitCandidate {
+                name: "redis-server.service".to_string(),
+                description: "Redis in-memory data store".to_string(),
+                load_state: "loaded".to_string(),
+                active_state: "active".to_string(),
+                sub_state: "running".to_string(),
+            },
+        ])
+    }
+
+    async fn list_docker_candidates(&self) -> Result<Vec<DockerContainerCandidate>, AppError> {
+        Ok(vec![
+            DockerContainerCandidate {
+                name: "app-backup".to_string(),
+                image: "restic/restic:latest".to_string(),
+                state: "running".to_string(),
+                status: "Up 3 hours".to_string(),
+            },
+            DockerContainerCandidate {
+                name: "komga".to_string(),
+                image: "gotson/komga:latest".to_string(),
+                state: "running".to_string(),
+                status: "Up 2 days".to_string(),
+            },
+            DockerContainerCandidate {
+                name: "postgres".to_string(),
+                image: "postgres:16".to_string(),
+                state: "exited".to_string(),
+                status: "Exited (0) 2 days ago".to_string(),
+            },
+            DockerContainerCandidate {
+                name: "redis".to_string(),
+                image: "redis:7-alpine".to_string(),
+                state: "running".to_string(),
+                status: "Up 5 hours".to_string(),
+            },
+        ])
     }
 }

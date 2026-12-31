@@ -2,4 +2,4 @@ pub mod audit;
 pub mod queue;
 
 pub use audit::{AuditLogger, AuditParams};
-pub use queue::JobService;
+pub use queue::{ClearJobsOutcome, DeleteJobOutcome, JobService};

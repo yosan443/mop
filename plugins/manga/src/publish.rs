@@ -22,6 +22,7 @@ use tracing::warn;
 
 use crate::config::MangaConfig;
 use crate::error::ConvertError;
+use crate::permissions;
 
 const COPY_CHUNK_SIZE: usize = 128 * 1024;
 
@@ -205,6 +206,11 @@ fn publish_one(
         remove_empty_dirs(&created);
         return Err(e);
     }
+    if let Err(e) = permissions::set_file_readable(dest) {
+        let _ = fs::remove_file(dest);
+        remove_empty_dirs(&created);
+        return Err(e.into());
+    }
     sync_parent(dest);
     Ok(created)
 }
@@ -234,6 +240,7 @@ fn copy_publish(src: &Path, dest: &Path) -> Result<(), ConvertError> {
         }
         // Durable flush of the file contents before the copy becomes visible.
         writer.sync_all()?;
+        permissions::set_file_readable(&temp)?;
         Ok(())
     })();
     if let Err(e) = copied {
@@ -317,7 +324,7 @@ fn ensure_parent_dirs(publish_dir: &Path, dest: &Path) -> Result<Vec<PathBuf>, C
     let root = match fs::canonicalize(publish_dir) {
         Ok(r) => r,
         Err(_) => {
-            fs::create_dir_all(publish_dir)?;
+            permissions::create_dir_all_readable(publish_dir)?;
             fs::canonicalize(publish_dir)?
         }
     };
@@ -357,6 +364,10 @@ fn ensure_parent_dirs(publish_dir: &Path, dest: &Path) -> Result<Vec<PathBuf>, C
                     break;
                 }
                 created.push(cur.clone());
+                if let Err(e) = permissions::set_dir_readable(&cur) {
+                    error = Some(e.into());
+                    break;
+                }
             }
             Err(e) => {
                 error = Some(e.into());
@@ -678,5 +689,61 @@ mod tests {
             "artifact from the failed run must be removed"
         );
         assert!(!publish_dir.join("ReadOnly/v02.cbz").exists());
+    }
+
+    #[test]
+    fn published_files_and_created_publish_dirs_are_readable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let work = tempfile::tempdir().unwrap();
+        let output_dir = work.path().join("output");
+        let publish_dir = work.path().join("newlib");
+        let cfg = cfg(output_dir.clone(), Some(publish_dir.clone()));
+
+        let src = write_cbz(&output_dir, "Series/v01.cbz", b"cbz-data");
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let summary =
+            publish_all_impl(std::slice::from_ref(&src), &cfg, false, Strategy::Auto).unwrap();
+        let dest = publish_dir.join("Series/v01.cbz");
+        assert_eq!(summary.published, vec![dest.clone()]);
+        assert_eq!(
+            fs::metadata(&publish_dir).unwrap().permissions().mode() & 0o777,
+            permissions::PUBLIC_DIR_MODE
+        );
+        assert_eq!(
+            fs::metadata(dest.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            permissions::PUBLIC_DIR_MODE
+        );
+        assert_eq!(
+            fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+            permissions::PUBLIC_FILE_MODE
+        );
+        assert!(!src.exists());
+    }
+
+    #[test]
+    fn copied_published_file_is_readable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let work = tempfile::tempdir().unwrap();
+        let output_dir = work.path().join("output");
+        let publish_dir = work.path().join("publish");
+        fs::create_dir_all(&publish_dir).unwrap();
+        let cfg = cfg(output_dir.clone(), Some(publish_dir.clone()));
+
+        let src = write_cbz(&output_dir, "Series/v01.cbz", b"copied-data");
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o600)).unwrap();
+
+        publish_all_impl(std::slice::from_ref(&src), &cfg, false, Strategy::Copy).unwrap();
+        let dest = publish_dir.join("Series/v01.cbz");
+        assert_eq!(
+            fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+            permissions::PUBLIC_FILE_MODE
+        );
     }
 }

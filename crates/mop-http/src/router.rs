@@ -25,10 +25,13 @@ use tower_sessions_sqlx_store::SqliteStore;
 use crate::handlers::{
     auth::{get_auth_meta, get_me, login, logout, register, AppState},
     backup::{create_backup_handler, list_backups_handler},
-    config::{apply_host_config, get_host_config, restore_backup_handler, save_host_config},
+    config::{
+        apply_host_config, get_host_config, list_docker_candidates, list_systemd_candidates,
+        restore_backup_handler, save_host_config,
+    },
     events::stream_events,
     health::health_check,
-    jobs::{get_job, list_jobs, stream_jobs},
+    jobs::{cancel_job, clear_jobs, delete_job, get_job, list_jobs, stream_jobs},
     plugins::{
         apply_plugin_settings, disable_plugin, enable_plugin, get_plugin_settings,
         get_plugin_settings_diff, list_plugins, proxy_plugin_rpc, refresh_plugins,
@@ -157,9 +160,10 @@ fn create_app_with_supervisor_inner(
         .route("/resources/{id}/logs", get(get_resource_logs))
         .route("/resources/{id}/logs/stream", get(stream_resource_logs))
         .route("/resources/{id}/actions", post(execute_resource_action))
-        // Jobs API (Viewer+)
-        .route("/jobs", get(list_jobs))
-        .route("/jobs/{id}", get(get_job))
+        // Jobs API (Viewer+ / Operator+ for cancellation / Admin for history deletion)
+        .route("/jobs", get(list_jobs).delete(clear_jobs))
+        .route("/jobs/{id}", get(get_job).delete(delete_job))
+        .route("/jobs/{id}/cancel", post(cancel_job))
         .route("/jobs/stream", get(stream_jobs))
         // Plugins API (Viewer+ / Admin)
         .route("/plugins", get(list_plugins))
@@ -177,6 +181,8 @@ fn create_app_with_supervisor_inner(
         // Host configuration API (Admin only + Audit logging)
         .route("/config", get(get_host_config).put(save_host_config))
         .route("/config/apply", post(apply_host_config))
+        .route("/config/candidates/systemd", get(list_systemd_candidates))
+        .route("/config/candidates/docker", get(list_docker_candidates))
         // Backup API (Admin only + Audit logging)
         .route("/backup", post(create_backup_handler))
         .route(

@@ -49,6 +49,23 @@ interface ConfigResponse {
   restart_required: boolean;
 }
 
+interface SystemdCandidate {
+  name: string;
+  description: string;
+  load_state: string;
+  active_state: string;
+  sub_state: string;
+  allowlisted: boolean;
+}
+
+interface DockerCandidate {
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  allowlisted: boolean;
+}
+
 const emptyConfig = (): HostConfig => ({
   server: { bind: '127.0.0.1:8787', public_url: null },
   database: { path: '/var/lib/mop/mop.db' },
@@ -95,10 +112,39 @@ const successMessage = ref('');
 const changedKeys = ref<string[]>([]);
 const restartScheduled = ref(false);
 
+const systemdCandidates = ref<SystemdCandidate[]>([]);
+const dockerCandidates = ref<DockerCandidate[]>([]);
+const loadingSystemdCandidates = ref(false);
+const loadingDockerCandidates = ref(false);
+const systemdCandidatesLoaded = ref(false);
+const dockerCandidatesLoaded = ref(false);
+const systemdCandidateError = ref('');
+const dockerCandidateError = ref('');
+const systemdCandidateQuery = ref('');
+const dockerCandidateQuery = ref('');
+
 const actions = ['start', 'stop', 'restart'];
 
 const canSave = computed(() => !busy.value && !loading.value && dirty.value);
 const canApply = computed(() => !busy.value && !loading.value && hasDraft.value && !dirty.value);
+
+const filteredSystemdCandidates = computed(() => {
+  const query = systemdCandidateQuery.value.trim().toLowerCase();
+  if (!query) return systemdCandidates.value;
+  return systemdCandidates.value.filter((c) =>
+    c.name.toLowerCase().includes(query) || c.description.toLowerCase().includes(query),
+  );
+});
+
+const filteredDockerCandidates = computed(() => {
+  const query = dockerCandidateQuery.value.trim().toLowerCase();
+  if (!query) return dockerCandidates.value;
+  return dockerCandidates.value.filter((c) =>
+    c.name.toLowerCase().includes(query)
+    || c.image.toLowerCase().includes(query)
+    || c.status.toLowerCase().includes(query),
+  );
+});
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -127,6 +173,14 @@ function applyLoadedConfig(res: ConfigResponse) {
   restartRequired.value = res.restart_required;
   hasDraft.value = !!res.draft;
   dirty.value = false;
+  systemdCandidates.value = [];
+  dockerCandidates.value = [];
+  systemdCandidatesLoaded.value = false;
+  dockerCandidatesLoaded.value = false;
+  systemdCandidateError.value = '';
+  dockerCandidateError.value = '';
+  systemdCandidateQuery.value = '';
+  dockerCandidateQuery.value = '';
 }
 
 function buildPayload(): HostConfig {
@@ -178,6 +232,66 @@ function toggleAction(list: string[], action: string, checked: boolean) {
 function setWebhookEnabled(checked: boolean) {
   webhookEnabled.value = checked;
   markDirty();
+}
+
+function isSystemdInDraft(name: string) {
+  return normalizeLineList(systemdUnitsText.value).includes(name);
+}
+
+function isDockerInDraft(name: string) {
+  return normalizeLineList(dockerContainersText.value).includes(name);
+}
+
+function addSystemdCandidate(name: string) {
+  if (isSystemdInDraft(name)) return;
+  const lines = normalizeLineList(systemdUnitsText.value);
+  lines.push(name);
+  systemdUnitsText.value = lines.join('\n');
+  markDirty();
+}
+
+function addDockerCandidate(name: string) {
+  if (isDockerInDraft(name)) return;
+  const lines = normalizeLineList(dockerContainersText.value);
+  lines.push(name);
+  dockerContainersText.value = lines.join('\n');
+  markDirty();
+}
+
+async function loadSystemdCandidates() {
+  loadingSystemdCandidates.value = true;
+  systemdCandidateError.value = '';
+  systemdCandidatesLoaded.value = true;
+  try {
+    const res = await fetch('/api/v1/config/candidates/systemd', { credentials: 'include' });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `Systemd 候補の取得に失敗しました (${res.status})`);
+    }
+    systemdCandidates.value = Array.isArray(data) ? data : [];
+  } catch (err: any) {
+    systemdCandidateError.value = err?.message || 'Systemd 候補の取得に失敗しました';
+  } finally {
+    loadingSystemdCandidates.value = false;
+  }
+}
+
+async function loadDockerCandidates() {
+  loadingDockerCandidates.value = true;
+  dockerCandidateError.value = '';
+  dockerCandidatesLoaded.value = true;
+  try {
+    const res = await fetch('/api/v1/config/candidates/docker', { credentials: 'include' });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `Docker 候補の取得に失敗しました (${res.status})`);
+    }
+    dockerCandidates.value = Array.isArray(data) ? data : [];
+  } catch (err: any) {
+    dockerCandidateError.value = err?.message || 'Docker 候補の取得に失敗しました';
+  } finally {
+    loadingDockerCandidates.value = false;
+  }
 }
 
 async function handleSave() {
@@ -329,12 +443,71 @@ onMounted(loadConfig);
           </label>
 
           <div class="subsection">
-            <h3>Systemd ユニット</h3>
+            <div class="subsection-head">
+              <h3>Systemd ユニット</h3>
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                id="btn-load-systemd-candidates"
+                :disabled="loadingSystemdCandidates"
+                @click="loadSystemdCandidates"
+              >
+                <AppIcon name="search" :size="14" />
+                {{ loadingSystemdCandidates ? '確認中...' : '候補を確認' }}
+              </button>
+            </div>
             <div class="form-group">
               <label class="form-label" for="cfg-systemd-units">許可ユニット (1 行に 1 つ)</label>
               <textarea id="cfg-systemd-units" v-model="systemdUnitsText" class="form-input mono" rows="4" placeholder="caddy.service"></textarea>
               <span class="form-help">ワイルドカードとパスは使用できません。</span>
             </div>
+
+            <div v-if="systemdCandidatesLoaded" class="candidate-panel" id="systemd-candidates-panel">
+              <div v-if="systemdCandidateError" class="candidate-error" role="alert">
+                <AppIcon name="warning" :size="15" />
+                <span>{{ systemdCandidateError }}</span>
+              </div>
+              <template v-else>
+                <div class="candidate-toolbar">
+                  <input
+                    v-model="systemdCandidateQuery"
+                    type="search"
+                    class="form-input candidate-search"
+                    placeholder="ユニット名・説明で絞り込み"
+                    aria-label="Systemd 候補を絞り込み"
+                    @input.stop
+                    @keydown.enter.prevent
+                  />
+                  <span class="candidate-count">{{ filteredSystemdCandidates.length }} 件</span>
+                </div>
+                <div v-if="filteredSystemdCandidates.length === 0" class="candidate-note">該当する候補がありません。</div>
+                <ul v-else class="candidate-list">
+                  <li v-for="candidate in filteredSystemdCandidates" :key="candidate.name" class="candidate-row">
+                    <div class="candidate-main">
+                      <span class="candidate-name">{{ candidate.name }}</span>
+                      <span class="candidate-meta">
+                        <span class="candidate-state" :class="{ active: candidate.active_state === 'active' }">
+                          {{ candidate.active_state }}/{{ candidate.sub_state }}
+                        </span>
+                        <span v-if="candidate.description" class="candidate-desc">{{ candidate.description }}</span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-xs"
+                      :disabled="isSystemdInDraft(candidate.name)"
+                      @click="addSystemdCandidate(candidate.name)"
+                    >
+                      {{ isSystemdInDraft(candidate.name) ? '追加済み' : '追加' }}
+                    </button>
+                  </li>
+                </ul>
+                <p class="candidate-note">
+                  候補はメタデータ表示のみです。「追加」は下書きの許可リストに加えるだけで、下書き保存と設定適用までは管理対象になりません。
+                </p>
+              </template>
+            </div>
+
             <div class="form-group">
               <span class="form-label">許可する操作</span>
               <div class="checkbox-group">
@@ -348,10 +521,27 @@ onMounted(loadConfig);
                 </label>
               </div>
             </div>
+            <p class="form-help">
+              追加したユニットの状態・ログは設定適用と mop の再起動後に表示されます。start/stop/restart を有効にするには、管理者が
+              <code>sudo mop polkit-rules --output /etc/polkit-1/rules.d/50-mop.rules</code>
+              を実行して polkit を再読み込みしてください。
+            </p>
           </div>
 
           <div class="subsection">
-            <h3>Docker コンテナ</h3>
+            <div class="subsection-head">
+              <h3>Docker コンテナ</h3>
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                id="btn-load-docker-candidates"
+                :disabled="loadingDockerCandidates"
+                @click="loadDockerCandidates"
+              >
+                <AppIcon name="search" :size="14" />
+                {{ loadingDockerCandidates ? '確認中...' : '候補を確認' }}
+              </button>
+            </div>
             <div class="field-grid">
               <div class="form-group">
                 <label class="form-label" for="cfg-docker-containers">許可コンテナ (1 行に 1 つ)</label>
@@ -362,6 +552,54 @@ onMounted(loadConfig);
                 <input id="cfg-label-selector" v-model="form.resources.docker.label_selector" class="form-input mono" type="text" />
               </div>
             </div>
+
+            <div v-if="dockerCandidatesLoaded" class="candidate-panel" id="docker-candidates-panel">
+              <div v-if="dockerCandidateError" class="candidate-error" role="alert">
+                <AppIcon name="warning" :size="15" />
+                <span>{{ dockerCandidateError }}</span>
+              </div>
+              <template v-else>
+                <div class="candidate-toolbar">
+                  <input
+                    v-model="dockerCandidateQuery"
+                    type="search"
+                    class="form-input candidate-search"
+                    placeholder="コンテナ名・イメージで絞り込み"
+                    aria-label="Docker 候補を絞り込み"
+                    @input.stop
+                    @keydown.enter.prevent
+                  />
+                  <span class="candidate-count">{{ filteredDockerCandidates.length }} 件</span>
+                </div>
+                <div v-if="filteredDockerCandidates.length === 0" class="candidate-note">該当する候補がありません。</div>
+                <ul v-else class="candidate-list">
+                  <li v-for="candidate in filteredDockerCandidates" :key="candidate.name" class="candidate-row">
+                    <div class="candidate-main">
+                      <span class="candidate-name">{{ candidate.name }}</span>
+                      <span class="candidate-meta">
+                        <span class="candidate-state" :class="{ active: candidate.state === 'running' }">
+                          {{ candidate.state }}
+                        </span>
+                        <span class="candidate-desc">{{ candidate.image }}</span>
+                        <span v-if="candidate.status" class="candidate-status">{{ candidate.status }}</span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-xs"
+                      :disabled="isDockerInDraft(candidate.name)"
+                      @click="addDockerCandidate(candidate.name)"
+                    >
+                      {{ isDockerInDraft(candidate.name) ? '追加済み' : '追加' }}
+                    </button>
+                  </li>
+                </ul>
+                <p class="candidate-note">
+                  候補はメタデータ表示のみです。「追加」は下書きの許可リストに加えるだけで、下書き保存と設定適用までは管理対象になりません。
+                </p>
+              </template>
+            </div>
+
             <div class="form-group">
               <span class="form-label">許可する操作</span>
               <div class="checkbox-group">
@@ -375,6 +613,9 @@ onMounted(loadConfig);
                 </label>
               </div>
             </div>
+            <p class="form-help">
+              Docker 候補の取得と操作には、mop サービスから Docker ソケットへ接続できる権限が必要です。追加したコンテナは設定適用と mop の再起動後に管理対象になります。
+            </p>
           </div>
         </section>
 
@@ -578,6 +819,137 @@ onMounted(loadConfig);
   font-weight: 650;
   color: var(--mop-text-muted);
   margin: 0;
+}
+
+.subsection-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.candidate-panel {
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius);
+  background: var(--mop-bg);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.candidate-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.candidate-search {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  font-size: 12px;
+}
+
+.candidate-count {
+  color: var(--mop-text-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.candidate-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-sm);
+  background: var(--mop-surface);
+}
+
+.candidate-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--mop-border);
+}
+
+.candidate-row:last-child {
+  border-bottom: none;
+}
+
+.candidate-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.candidate-name {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.candidate-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 11px;
+  color: var(--mop-text-muted);
+  min-width: 0;
+}
+
+.candidate-state {
+  font-family: var(--font-mono);
+  color: var(--mop-text-muted);
+  white-space: nowrap;
+}
+
+.candidate-state.active {
+  color: var(--mop-success);
+}
+
+.candidate-desc,
+.candidate-status {
+  overflow-wrap: anywhere;
+}
+
+.candidate-status {
+  color: var(--mop-text-dim);
+}
+
+.candidate-note {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--mop-text-muted);
+  line-height: 1.55;
+}
+
+.candidate-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--mop-danger);
+  overflow-wrap: anywhere;
+}
+
+.form-help code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: var(--mop-surface-raised);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-sm);
+  padding: 1px 4px;
+  overflow-wrap: anywhere;
 }
 
 .field-grid {

@@ -13,6 +13,13 @@ function createSampleVideo(filePath: string, durationSec: number = 1) {
   );
 }
 
+function createSlowSampleVideo(filePath: string) {
+  execSync(
+    `ffmpeg -f lavfi -i testsrc=duration=90:size=320x240:rate=10 -c:v libx264 -preset ultrafast "${filePath}" -y`,
+    { stdio: 'ignore' }
+  );
+}
+
 function createSampleMangaArchive(zipPath: string, pageCount: number = 6) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coexist-manga-pages-'));
   try {
@@ -160,7 +167,7 @@ test.describe('M5/M7: Video Plugin Full Lifecycle, Schema-Form Settings & Coexis
     const videoCard = page.locator('#plugin-card-mop-video');
     await expect(videoCard).toBeVisible({ timeout: 15000 });
     await expect(videoCard).toContainText('Video Transcoding');
-    await expect(videoCard).toContainText('v1.1.4');
+    await expect(videoCard).toContainText('v1.1.5');
 
     await waitPluginRunning(page, 'mop.video');
     await expect(page.locator('#btn-enable-mop-video')).toHaveCount(0);
@@ -351,5 +358,71 @@ test.describe('M5/M7: Video Plugin Full Lifecycle, Schema-Form Settings & Coexis
     // 6. Invariant check: input files in sharedWatchDir were NOT deleted or corrupted
     expect(fs.existsSync(mangaFile)).toBe(true);
     expect(fs.existsSync(videoFile)).toBe(true);
+  });
+
+  test('mop.video: stopping a running job via the Jobs UI cancels ffmpeg, cleans temp files, and keeps the original', async ({ page }) => {
+    test.setTimeout(120000);
+    await ensureLoggedIn(page);
+
+    const slowInput = path.join(testBaseDir, 'slow_cancel_clip.mkv');
+    const slowOutput = path.join(videoCoexistOutDir, 'slow_cancel_clip.mp4');
+    createSlowSampleVideo(slowInput);
+    expect(fs.existsSync(slowInput)).toBe(true);
+    expect(fs.existsSync(slowOutput)).toBe(false);
+
+    // Submit a deliberately slow transcode through the plugin RPC proxy.
+    const submitRes = await page.request.post('/api/v1/plugins/mop.video/rpc', {
+      headers: { origin: 'http://127.0.0.1:18999' },
+      data: {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'job.submit',
+        params: {
+          job_type: 'video.convert',
+          params: { input: slowInput, preset: 'veryslow', crf: 28, delete_original: true },
+        },
+      },
+    });
+    expect(submitRes.ok()).toBeTruthy();
+    const submitJson = (await submitRes.json()) as any;
+    expect(submitJson.error).toBeUndefined();
+    const jobId = submitJson.result.job_id as string;
+    expect(jobId).toBeTruthy();
+
+    await page.goto('/jobs');
+    const jobCard = page.locator(`#job-card-${jobId}`);
+    await expect(jobCard).toBeVisible({ timeout: 10000 });
+    await expect(jobCard.locator('[data-test="job-status"]')).not.toContainText('SUCCEEDED');
+    const stopBtn = page.locator(`#btn-stop-job-${jobId}`);
+    await expect(stopBtn).toBeVisible({ timeout: 10000 });
+    await expect(stopBtn).toContainText('停止');
+    await stopBtn.click();
+
+    const modal = page.locator('#job-stop-modal');
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText('一時ファイルは削除されます');
+    await expect(modal).toContainText('既存の出力ファイル');
+    await page.click('#btn-cancel-job-stop');
+    await expect(modal).toHaveCount(0);
+    await expect(jobCard).toBeVisible();
+
+    await expect(stopBtn).toBeVisible();
+    await stopBtn.click();
+    await expect(modal).toBeVisible();
+    await page.click('#btn-confirm-job-stop');
+    await expect(page.locator('#jobs-success-notice')).toContainText('停止要求を送信しました', {
+      timeout: 10000,
+    });
+    await expect(jobCard.locator('[data-test="job-status"]')).toContainText('CANCELED', {
+      timeout: 30000,
+    });
+
+    // The original is kept, no final output is produced, and ffmpeg's temp file is removed.
+    expect(fs.existsSync(slowInput)).toBe(true);
+    expect(fs.existsSync(slowOutput)).toBe(false);
+    const workEntries = fs.existsSync(videoCoexistWorkDir)
+      ? fs.readdirSync(videoCoexistWorkDir)
+      : [];
+    expect(workEntries.filter((name) => name.startsWith('.tmp'))).toEqual([]);
   });
 });

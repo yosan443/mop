@@ -1,23 +1,42 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mop_plugin_common::classify::{classify, Kind};
 use mop_plugin_common::error::Reason;
 use tracing::info;
 
 use crate::config::VideoConfig;
-use crate::video::{convert_one, VideoConvertOptions, VideoResult};
+use crate::video::{convert_one_cancellable, VideoConvertOptions, VideoResult};
 
 /// Dispatch an ingested file for the video plugin.
 /// - Kind::Video -> transcode to video_dir
 /// - Kind::Manga -> skipped; NEVER deleted, NEVER moved
 /// - Kind::Unknown -> ignored; NEVER deleted, NEVER moved
 pub fn process(input: &Path, cfg: &VideoConfig, opts: &VideoConvertOptions) -> VideoResult {
+    process_cancellable(input, cfg, opts, &AtomicBool::new(false))
+}
+
+pub fn process_cancellable(
+    input: &Path,
+    cfg: &VideoConfig,
+    opts: &VideoConvertOptions,
+    cancel: &AtomicBool,
+) -> VideoResult {
     let kind = classify(input, cfg.manga_image_threshold, cfg.remove_macos_metadata);
 
     match kind {
         Kind::Video => {
             info!("Ingested video candidate: {}", input.display());
-            convert_one(input, cfg, opts)
+            if cancel.load(Ordering::SeqCst) {
+                return VideoResult {
+                    status: "canceled",
+                    reason: Some(Reason::Canceled),
+                    output: None,
+                    outputs: Vec::new(),
+                    error: None,
+                };
+            }
+            convert_one_cancellable(input, cfg, opts, cancel)
         }
         Kind::Manga => {
             info!(

@@ -336,6 +336,7 @@ CREATE TABLE app_settings (
 - 状態取得・操作は D-Bus (zbus) 経由。`systemctl` をサブプロセス実行してはならない
 - 操作権限は polkit で最小化する。`deploy/50-mop.rules` を allowlist から生成し、`org.freedesktop.systemd1.manage-units` を許可された unit 名に限定する
 - ログは systemd journal API (例: `journald-query` クレート or sd-journal) から取得
+- allowlist 追加用の候補確認として、admin 限定の `GET /api/v1/config/candidates/systemd` が D-Bus `ListUnits` からユニット名・状態・説明のメタデータを返す。候補取得はリソースの表示・操作・ログ閲覧を許可せず、設定の下書き保存と適用まで管理対象にしない
 
 ### 9.2 Docker コンテナ
 
@@ -346,6 +347,7 @@ CREATE TABLE app_settings (
 - 任意ラベル:
   - `mop.display-name`: UI 表示名
   - `mop.group`: UI 上のグルーピング
+- allowlist 追加用の候補確認として、admin 限定の `GET /api/v1/config/candidates/docker` が bollard でコンテナ名・状態・イメージのメタデータを返す。候補取得はリソースの表示・操作・ログ閲覧を許可せず、設定の下書き保存と適用まで管理対象にしない
 
 ### 9.3 Docker Compose
 
@@ -374,7 +376,13 @@ CREATE TABLE app_settings (
 - ジョブ状態: `queued → running → succeeded | failed | canceled`
 - 進捗・ログは `job_events` に追記し、SSE で配信する
 - 監査ログは追記専用。更新・削除 API を提供しない
-- 監査対象: 認証 (login 成功/失敗)、リソース操作、設定 Apply、プラグイン enable/disable、ユーザー管理、バックアップ/リストア
+- 監査対象: 認証 (login 成功/失敗)、リソース操作、設定 Apply、プラグイン enable/disable、ユーザー管理、バックアップ/リストア、ジョブ停止、ジョブ履歴削除
+- ジョブ履歴削除は admin 限定の `DELETE /api/v1/jobs/{id}` と `DELETE /api/v1/jobs` で行う。個別削除は `succeeded` / `failed` / `canceled` の終端ジョブのみで、`queued` / `running` は 409 を返す。`notification_outbox` に送信待ちがあるジョブも個別削除できず 409 を返す
+- 一括削除は実行中と通知送信待ちを除外して終端ジョブだけを削除し、削除件数とスキップ件数を返す。削除時は `job_events` を先に削除してから `jobs` を削除する
+- ジョブ履歴を削除しても監査ログは追記専用のまま保持し、`job.delete` / `job.delete_history` を記録する。削除 API はサーバー側で admin 認可・Origin チェック・レート制限を適用する
+- ジョブ停止は operator 以上が `POST /api/v1/jobs/{id}/cancel` で要求する。viewer は 403、未認証は 401、終端ジョブとホスト実行ジョブ (`plugin_id` なし) は 409 を返す。状態変更 API としてサーバー側で Origin チェックとレート制限を適用し、監査 `job.cancel` に結果・理由・プラグイン ID・元の状態だけを記録し、リクエスト本文や変換対象のパスは記録しない
+- プラグインジョブの停止要求はプラグインへ `job.cancel` (`{ job_id }`) を転送する。受付時は `202 Accepted` と `{ job_id, status: "cancel_requested" }` を返し、DB の状態はプラグインの `job.finished` (`status: "canceled"`) で確定する。プラグインのプロセス・ソケットが存在しない場合は再開できないため、ホストが即座に `canceled` へ遷移させて `202` と `{ job_id, status: "canceled" }` を返す。停止要求と完了が競合した場合は先に確定した状態を優先する
+- プラグインは `job.cancel` で対象ジョブの実行を中断し、一時ファイル・ワークディレクトリだけを片付けてから `job.finished` (`status: "canceled"`) を通知する。既存の完成メディアや元ファイルを削除してはならない。停止要求中も新規の `job.cancel` は受付可能とし、終端済み・未知のジョブへの `job.cancel` はエラーを返す
 
 ---
 
@@ -412,6 +420,9 @@ CREATE TABLE app_settings (
 | GET | `/resources/{id}/logs/stream` | viewer+ | ログ SSE |
 | POST | `/resources/{id}/actions` | operator+ | `{ "action": "restart" }` → 202 + job_id |
 | GET | `/jobs` | viewer+ | ジョブ一覧 |
+| POST | `/jobs/{id}/cancel` | operator+ | 待機・実行中ジョブの停止要求 → 202 (終端・ホスト実行ジョブは 409) |
+| DELETE | `/jobs/{id}` | admin | 終端ジョブ履歴の個別削除 (実行中・通知待ちは 409) |
+| DELETE | `/jobs` | admin | 終端ジョブ履歴の一括削除 (実行中・通知待ちはスキップ) |
 | GET | `/jobs/{id}` | viewer+ | ジョブ詳細 |
 | GET | `/jobs/stream` | viewer+ | ジョブ更新 SSE |
 | GET | `/events/stream` | viewer+ | グローバルイベント SSE (リソース状態変化等) |
@@ -426,6 +437,8 @@ CREATE TABLE app_settings (
 | GET | `/config` | admin | ホスト設定表示 (秘密情報マスク) |
 | PUT | `/config` | admin | ホスト設定 Save |
 | POST | `/config/apply` | admin | ホスト設定 Apply (要再起動項目は再起動) |
+| GET | `/config/candidates/systemd` | admin | allowlist 追加用の systemd 候補メタデータ一覧 |
+| GET | `/config/candidates/docker` | admin | allowlist 追加用の Docker コンテナ候補メタデータ一覧 |
 | POST | `/backup` | admin | バックアップ作成 → job |
 | GET | `/backups` | admin | バックアップ一覧 |
 | POST | `/restore` | admin | リストア (maintenance mode のみ) |
@@ -496,7 +509,7 @@ capability は v1 ではこの 5 種のみ: `filesystem_read` / `filesystem_writ
 | `config.validate` | ドラフト設定の検証 |
 | `config.apply` | 設定の適用 |
 | `job.submit` | ジョブ投入。`{ kind, params }` |
-| `job.cancel` | ジョブ取消 |
+| `job.cancel` | ジョブ停止要求。`{ job_id }`。成功応答は受付のみで、終端は `job.finished` (`canceled`) で通知する |
 | `doctor` | 依存関係・環境の診断結果 |
 | `shutdown` |  graceful 停止 |
 
@@ -616,7 +629,7 @@ mop.service start
 | `/register` | 登録 (モード依存) | 未認証 |
 | `/` | ダッシュボード (リソース概要・グループ表示、有効な UI プラグインへのショートカット) | viewer+ |
 | `/resources/:id` | リソース詳細 (状態・ログ・操作) | viewer+ |
-| `/jobs` | ジョブ一覧・詳細 | viewer+ |
+| `/jobs` | ジョブ一覧・詳細・停止 UI (停止操作は operator+) | viewer+ |
 | `/plugins` | プラグイン一覧・有効化 | admin |
 | `/plugins/:id` | プラグイン設定 (Save/Apply/diff) | admin |
 | `/settings` | ホスト設定 | admin |
@@ -674,7 +687,9 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
 
 1. mop ホストを root で実行しない
 2. `systemctl` / `docker` CLI をサブプロセス実行しない (D-Bus / Engine API のみ)
-3. allowlist / `mop.managed=true` 以外のリソースを表示・操作しない
+3. allowlist / `mop.managed=true` 以外のリソースを表示・操作しない。
+   管理画面の allowlist 編集中に限り、admin 向け候補取得 API が候補メタデータを返すことを例外とする。
+   候補取得はリソースとしての表示・操作・ログ閲覧を許可せず、allowlist に保存・適用されるまで管理対象にしない
 4. ログ本文を DB・ファイルに永続化しない
 5. プラグインはホストと別プロセス・別ユーザーで実行する
 6. プラグインの Unix socket は `0660` + 所有者制限
@@ -808,6 +823,7 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
   `delete_original` が有効かつ公開成功時のみ。公開失敗、衝突、dry-run で削除しない。
 - publish と watch/output/unknown/work の包含・重複、symlink 脱出を拒否する。
   複数ファイル全体の原子性は保証しないが、失敗時に唯一の完成コピーを消さない。
+- 生成・公開する CBZ はホストの一般ユーザーや Komga などの読み取りクライアントから読めるよう `0644` とし、プラグインが新規作成する output / publish 配下のディレクトリは `0755` とする。読み取り権限の付与のみを目的とし、所有権はプラグインユーザーのままで、既存の外部ディレクトリの権限は変更せず、削除・移動・chown も行わない。既存の上書き禁止・ハードリンク・コピー・ロールバック・ハードリミットは変更しない
 - Komga のライブラリ指定とアクセス権設定は管理者が外部サービス側で行う。
 
 ### 22.5 完了通知

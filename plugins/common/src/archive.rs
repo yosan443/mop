@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use libarchive2::FileType;
 use libarchive2::ReadArchive;
@@ -78,11 +79,40 @@ pub fn extract(
     has_password: bool,
     tracker: &mut ExtractTracker,
 ) -> Result<ExtractResult, ConvertError> {
+    extract_inner(archive, dest, limits, has_password, tracker, None)
+}
+
+/// Extract an archive while checking `cancel` between entries and between
+/// 1 MiB read chunks. A canceled extraction removes the file currently being
+/// written and returns `ConvertError::Canceled`; the caller owns cleanup of
+/// already-extracted files in its temporary work directory.
+pub fn extract_cancellable(
+    archive: &mut ReadArchive<'static>,
+    dest: &Path,
+    limits: &ExtractLimits,
+    has_password: bool,
+    tracker: &mut ExtractTracker,
+    cancel: &AtomicBool,
+) -> Result<ExtractResult, ConvertError> {
+    extract_inner(archive, dest, limits, has_password, tracker, Some(cancel))
+}
+
+fn extract_inner(
+    archive: &mut ReadArchive<'static>,
+    dest: &Path,
+    limits: &ExtractLimits,
+    has_password: bool,
+    tracker: &mut ExtractTracker,
+    cancel: Option<&AtomicBool>,
+) -> Result<ExtractResult, ConvertError> {
     let mut file_count: usize = 0;
     let mut encrypted_seen = false;
     let mut buf = vec![0u8; STREAM_BUF_SIZE];
 
     loop {
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return Err(ConvertError::Canceled);
+        }
         let entry = match archive.next_entry() {
             Ok(Some(e)) => e,
             Ok(None) => break,
@@ -139,6 +169,9 @@ pub fn extract(
 
         let write_result = (|| -> Result<(), ConvertError> {
             loop {
+                if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                    return Err(ConvertError::Canceled);
+                }
                 let n = match archive.read_data(&mut buf) {
                     Ok(n) => n,
                     Err(e) => {

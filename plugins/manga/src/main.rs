@@ -16,6 +16,7 @@ mod doctor;
 mod image;
 mod inspect;
 mod layout;
+mod permissions;
 mod publish;
 mod rpc;
 mod title;

@@ -60,6 +60,132 @@ test.describe('Spec-aligned UI routes, host settings, backup and RBAC', () => {
     expect(fs.readFileSync(configPath, 'utf8')).toBe(before);
   });
 
+  test('host settings discovers systemd and Docker candidates and adds them to the draft', async ({ page }) => {
+    await ensureLoggedIn(page);
+
+    await page.goto('/settings');
+    await expect(page.locator('#host-settings-page')).toBeVisible({ timeout: 10000 });
+
+    // Systemd candidates: metadata-only discovery, search, and add to draft.
+    await page.click('#btn-load-systemd-candidates');
+    const systemdPanel = page.locator('#systemd-candidates-panel');
+    await expect(systemdPanel).toBeVisible({ timeout: 10000 });
+    await expect(systemdPanel.locator('.candidate-row').filter({ hasText: 'mop.service' })).toContainText(
+      'mop administration console'
+    );
+    const systemdSearch = systemdPanel.locator('.candidate-search');
+    await systemdSearch.fill('postgresql');
+    await expect(systemdPanel.locator('.candidate-row')).toHaveCount(1);
+    await expect(systemdPanel.locator('.candidate-row')).toContainText('postgresql.service');
+    await systemdSearch.fill('');
+
+    const mopRow = systemdPanel.locator('.candidate-row').filter({ hasText: 'mop.service' });
+    await mopRow.locator('button').click();
+    await expect(mopRow.locator('button')).toHaveText('追加済み');
+    await expect(mopRow.locator('button')).toBeDisabled();
+    await expect(page.locator('#cfg-systemd-units')).toHaveValue('mop.service');
+    await expect(page.locator('#btn-save-host-config')).toBeEnabled();
+
+    // Docker candidates: metadata-only discovery, search, and add to draft.
+    await page.click('#btn-load-docker-candidates');
+    const dockerPanel = page.locator('#docker-candidates-panel');
+    await expect(dockerPanel).toBeVisible({ timeout: 10000 });
+    const dockerSearch = dockerPanel.locator('.candidate-search');
+    await dockerSearch.fill('postgres');
+    const postgresRow = dockerPanel.locator('.candidate-row').filter({ hasText: 'postgres:16' });
+    await expect(postgresRow).toContainText('exited');
+    await postgresRow.locator('button').click();
+    await expect(postgresRow.locator('button')).toHaveText('追加済み');
+    await expect(page.locator('#cfg-docker-containers')).toHaveValue('postgres');
+
+    // Save the draft and apply through the existing host settings flow.
+    await page.click('#btn-save-host-config');
+    await expect(page.locator('.banner-success')).toContainText('下書き設定を保存しました', {
+      timeout: 10000,
+    });
+    await page.click('#btn-apply-host-config');
+    await expect(page.locator('.banner-success')).toContainText('設定ファイルを更新しました', {
+      timeout: 10000,
+    });
+
+    const saved = fs.readFileSync(configPath, 'utf8');
+    expect(saved).toContain('mop.service');
+    expect(saved).toContain('postgres');
+  });
+
+  test('admin deletes terminal job history with confirmation and keeps active protection messaging', async ({ page }) => {
+    test.setTimeout(90000);
+    await ensureLoggedIn(page);
+
+    // Create a fresh terminal job through the hello plugin.
+    await page.goto('/hello');
+    const hello = page.locator('mop-plugin-hello');
+    await expect(hello).toBeVisible({ timeout: 10000 });
+    await hello.locator('#btn-ping').click();
+    await expect(hello.locator('#output')).toContainText('Job submitted successfully:', {
+      timeout: 10000,
+    });
+
+    const jobsRes = await page.request.get('/api/v1/jobs');
+    expect(jobsRes.ok()).toBeTruthy();
+    const jobsJson = (await jobsRes.json()) as Array<{ id: string }>;
+    const jobId = jobsJson[0].id;
+
+    await page.goto('/jobs');
+    const jobCard = page.locator(`#job-card-${jobId}`);
+    await expect(jobCard).toBeVisible({ timeout: 10000 });
+    await expect(jobCard.locator('[data-test="job-status"]')).toContainText('SUCCEEDED', {
+      timeout: 25000,
+    });
+
+    const deleteBtn = jobCard.locator('.job-delete-btn');
+    await expect(deleteBtn).toBeVisible();
+    await deleteBtn.click();
+    const modal = page.locator('#job-delete-modal');
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText(jobId);
+    await expect(modal).toContainText('監査ログは保持されます');
+
+    // Cancel leaves the history intact.
+    await page.click('#btn-cancel-job-delete');
+    await expect(modal).toHaveCount(0);
+    await expect(jobCard).toBeVisible();
+
+    // Confirm removes the terminal job and shows a success notice.
+    await deleteBtn.click();
+    await expect(modal).toBeVisible();
+    await page.click('#btn-confirm-job-delete');
+    await expect(page.locator('#jobs-success-notice')).toContainText('ジョブ履歴を削除しました', {
+      timeout: 10000,
+    });
+    await expect(jobCard).toHaveCount(0);
+
+    // Bulk deletion uses its own confirmation and explains protected jobs.
+    await page.goto('/hello');
+    await expect(hello).toBeVisible({ timeout: 10000 });
+    await hello.locator('#btn-ping').click();
+    await expect(hello.locator('#output')).toContainText('Job submitted successfully:', {
+      timeout: 10000,
+    });
+    const secondJobsRes = await page.request.get('/api/v1/jobs');
+    expect(secondJobsRes.ok()).toBeTruthy();
+    const secondJobs = (await secondJobsRes.json()) as Array<{ id: string }>;
+    const secondJobId = secondJobs[0].id;
+
+    await page.goto('/jobs');
+    const secondCard = page.locator(`#job-card-${secondJobId}`);
+    await expect(secondCard).toBeVisible({ timeout: 10000 });
+    await expect(secondCard.locator('[data-test="job-status"]')).toContainText('SUCCEEDED', {
+      timeout: 25000,
+    });
+    await page.click('#btn-clear-job-history');
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText('実行中・待機中のジョブと、通知の送信待ちのジョブは残します');
+    await page.click('#btn-confirm-job-delete');
+    await expect(page.locator('#jobs-success-notice')).toContainText('件', { timeout: 10000 });
+    await expect(secondCard).toHaveCount(0);
+  });
+
   test('backup page lists isolated backups, creates a backup job, and documents offline restore', async ({ page }) => {
     test.setTimeout(60000);
     await ensureLoggedIn(page);

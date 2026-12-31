@@ -141,6 +141,9 @@ adduser mop mop-ipc || true
 if getent group systemd-journal >/dev/null; then
     adduser mop systemd-journal || true
 fi
+if getent group docker >/dev/null; then
+    adduser mop docker || true
+fi
 
 # Dedicated plugin users
 if ! getent passwd mop-plugin-manga >/dev/null; then
@@ -212,10 +215,14 @@ done
 if [ ! -f /etc/mop/config.toml ]; then
     echo "--> Installing initial configuration to /etc/mop/config.toml..."
     cp "${SCRIPT_DIR}/config.toml.example" /etc/mop/config.toml
-    chown root:mop /etc/mop/config.toml
-    chmod 0640 /etc/mop/config.toml
 else
     echo "--> Existing /etc/mop/config.toml preserved."
+fi
+# The web UI applies host config changes as the mop service user.
+# Keep the file root-owned while allowing the mop group to write it.
+if [ -f /etc/mop/config.toml ]; then
+    chown root:mop /etc/mop/config.toml
+    chmod 0660 /etc/mop/config.toml
 fi
 
 # 6. Polkit rules

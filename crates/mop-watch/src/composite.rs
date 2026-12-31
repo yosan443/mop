@@ -1,7 +1,10 @@
 use crate::compose::ComposeCollector;
 use crate::docker::DockerCollector;
 use crate::systemd::SystemdCollector;
-use crate::traits::{LogLine, ResourceCollector, ResourceDetail, ResourceEvent};
+use crate::traits::{
+    DockerContainerCandidate, LogLine, ResourceCollector, ResourceDetail, ResourceEvent,
+    SystemdUnitCandidate,
+};
 use async_trait::async_trait;
 use bollard::Docker;
 use chrono::{DateTime, Utc};
@@ -110,5 +113,13 @@ impl ResourceCollector for CompositeCollector {
 
     fn subscribe_events(&self) -> broadcast::Receiver<ResourceEvent> {
         self.event_tx.subscribe()
+    }
+
+    async fn list_systemd_candidates(&self) -> Result<Vec<SystemdUnitCandidate>, AppError> {
+        self.systemd.list_candidates().await
+    }
+
+    async fn list_docker_candidates(&self) -> Result<Vec<DockerContainerCandidate>, AppError> {
+        self.docker.list_candidates().await
     }
 }

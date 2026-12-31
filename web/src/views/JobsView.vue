@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import AppShell from '../layouts/AppShell.vue';
 import PageHeader from '../components/PageHeader.vue';
 import AppIcon from '../components/AppIcon.vue';
+import { useAuthStore } from '../stores/auth';
 
 export interface JobItem {
   id: string;
@@ -26,8 +27,22 @@ export interface JobEventItem {
   data_json?: string | null;
 }
 
+const authStore = useAuthStore();
+const isAdmin = computed(() => authStore.user?.role === 'admin');
+const isOperator = computed(() => authStore.user?.role === 'admin' || authStore.user?.role === 'operator');
+
 const jobs = ref<JobItem[]>([]);
 const loading = ref(false);
+const deletingJobId = ref<string | null>(null);
+const clearingHistory = ref(false);
+const successMessage = ref<string | null>(null);
+const deleteModalError = ref<string | null>(null);
+const cancelingJobId = ref<string | null>(null);
+const cancelRequestedIds = ref<Record<string, boolean>>({});
+const cancelTarget = ref<JobItem | null>(null);
+const cancelModalError = ref<string | null>(null);
+type DeleteConfirm = { type: 'single'; job: JobItem } | { type: 'all'; count: number };
+const confirmAction = ref<DeleteConfirm | null>(null);
 const error = ref<string | null>(null);
 const selectedJobId = ref<string | null>(null);
 const jobEvents = ref<Record<string, JobEventItem[]>>({});
@@ -52,7 +67,11 @@ async function fetchJobs() {
   try {
     const res = await fetch('/api/v1/jobs');
     if (!res.ok) throw new Error(`ジョブ一覧の取得に失敗しました (${res.status})`);
-    jobs.value = await res.json();
+    const loaded: JobItem[] = await res.json();
+    jobs.value = loaded;
+    for (const job of loaded) {
+      if (isTerminal(job)) delete cancelRequestedIds.value[job.id];
+    }
   } catch (err: any) {
     error.value = err.message || 'ジョブ一覧の取得に失敗しました';
   } finally {
@@ -93,6 +112,7 @@ function initSse() {
         const idx = jobs.value.findIndex((j) => j.id === updatedJob.id);
         if (idx !== -1) jobs.value[idx] = updatedJob;
         else jobs.value.unshift(updatedJob);
+        if (isTerminal(updatedJob)) delete cancelRequestedIds.value[updatedJob.id];
 
         if (selectedJobId.value === updatedJob.id) {
           fetch(`/api/v1/jobs/${encodeURIComponent(updatedJob.id)}`)
@@ -151,6 +171,132 @@ function extractProgress(event: JobEventItem): number | null {
   return null;
 }
 
+function isTerminal(job: JobItem) {
+  return job.status === 'succeeded' || job.status === 'failed' || job.status === 'canceled';
+}
+
+const terminalCount = computed(() => jobs.value.filter(isTerminal).length);
+
+function canCancelJob(job: JobItem) {
+  return isOperator.value && !isTerminal(job) && !!job.plugin_id;
+}
+
+function isCancelPending(job: JobItem) {
+  return cancelRequestedIds.value[job.id] === true;
+}
+
+function requestCancelJob(job: JobItem) {
+  if (!canCancelJob(job) || cancelingJobId.value) return;
+  cancelModalError.value = null;
+  cancelTarget.value = job;
+}
+
+function closeCancelModal() {
+  if (cancelingJobId.value) return;
+  cancelTarget.value = null;
+  cancelModalError.value = null;
+}
+
+async function executeCancel() {
+  const job = cancelTarget.value;
+  if (!job || !canCancelJob(job)) return;
+  cancelingJobId.value = job.id;
+  cancelModalError.value = null;
+  successMessage.value = null;
+  try {
+    const res = await fetch(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `ジョブの停止に失敗しました (${res.status})`);
+    }
+    if (data?.status === 'canceled') {
+      delete cancelRequestedIds.value[job.id];
+      successMessage.value = 'ジョブを停止しました';
+      cancelTarget.value = null;
+      await fetchJobs();
+    } else {
+      cancelRequestedIds.value[job.id] = true;
+      successMessage.value = '停止要求を送信しました。プラグインの終了通知で状態が更新されます';
+      cancelTarget.value = null;
+    }
+  } catch (err: any) {
+    cancelModalError.value = err?.message || 'ジョブの停止に失敗しました';
+    void fetchJobs();
+  } finally {
+    cancelingJobId.value = null;
+  }
+}
+
+function requestDeleteJob(job: JobItem) {
+  if (!isAdmin.value || !isTerminal(job)) return;
+  deleteModalError.value = null;
+  confirmAction.value = { type: 'single', job };
+}
+
+function requestClearHistory() {
+  if (!isAdmin.value || terminalCount.value === 0) return;
+  deleteModalError.value = null;
+  confirmAction.value = { type: 'all', count: terminalCount.value };
+}
+
+function closeDeleteModal() {
+  if (deletingJobId.value || clearingHistory.value) return;
+  confirmAction.value = null;
+  deleteModalError.value = null;
+}
+
+async function executeDelete() {
+  const action = confirmAction.value;
+  if (!action || !isAdmin.value) return;
+  deleteModalError.value = '';
+  successMessage.value = null;
+
+  if (action.type === 'single') deletingJobId.value = action.job.id;
+  else clearingHistory.value = true;
+
+  try {
+    if (action.type === 'single') {
+      const res = await fetch(`/api/v1/jobs/${encodeURIComponent(action.job.id)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error?.message || `ジョブ履歴の削除に失敗しました (${res.status})`);
+      }
+      jobs.value = jobs.value.filter((j) => j.id !== action.job.id);
+      delete jobEvents.value[action.job.id];
+      if (selectedJobId.value === action.job.id) selectedJobId.value = null;
+      successMessage.value = 'ジョブ履歴を削除しました';
+    } else {
+      const res = await fetch('/api/v1/jobs', {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error?.message || `ジョブ履歴の削除に失敗しました (${res.status})`);
+      }
+      await fetchJobs();
+      const deleted = data?.deleted ?? 0;
+      const skipped = data?.skipped ?? 0;
+      successMessage.value = skipped > 0
+        ? `${deleted} 件を削除しました。${skipped} 件は実行中・待機中または通知待ちのため残しました`
+        : `${deleted} 件の終了済み履歴を削除しました`;
+    }
+    confirmAction.value = null;
+    deleteModalError.value = null;
+  } catch (err: any) {
+    deleteModalError.value = err?.message || 'ジョブ履歴の削除に失敗しました';
+  } finally {
+    deletingJobId.value = null;
+    clearingHistory.value = false;
+  }
+}
+
 onMounted(async () => {
   await fetchJobs();
   initSse();
@@ -172,6 +318,16 @@ onUnmounted(() => {
       <PageHeader title="ジョブ" description="プラグインとリソース操作の実行履歴">
         <template #actions>
           <router-link to="/" class="btn btn-secondary btn-sm" id="btn-back-dashboard">概要に戻る</router-link>
+          <button
+            v-if="isAdmin"
+            class="btn btn-secondary btn-sm"
+            :disabled="clearingHistory || terminalCount === 0"
+            id="btn-clear-job-history"
+            @click="requestClearHistory"
+          >
+            <AppIcon name="trash" :size="14" />
+            終了済み履歴を削除
+          </button>
           <button class="btn btn-secondary btn-sm" :disabled="loading" id="btn-refresh-jobs" @click="fetchJobs">
             <AppIcon name="refresh" :size="14" />
             更新
@@ -182,6 +338,11 @@ onUnmounted(() => {
       <div v-if="error" class="alert alert-error" role="alert">
         <AppIcon name="warning" :size="16" />
         <span>{{ error }}</span>
+      </div>
+
+      <div v-if="successMessage" class="alert alert-success" role="status" id="jobs-success-notice">
+        <AppIcon name="check" :size="16" />
+        <span>{{ successMessage }}</span>
       </div>
 
       <section class="jobs-summary" aria-label="ジョブ集計">
@@ -238,6 +399,32 @@ onUnmounted(() => {
 
             <div class="job-meta-group">
               <span class="job-time" :title="job.created_at">{{ formatDateTime(job.created_at) }}</span>
+              <button
+                v-if="canCancelJob(job)"
+                type="button"
+                class="btn btn-secondary btn-xs job-stop-btn"
+                :id="`btn-stop-job-${job.id}`"
+                :disabled="cancelingJobId === job.id || isCancelPending(job)"
+                :title="isCancelPending(job) ? 'プラグインからの終了通知を待っています' : `ジョブ #${job.id} を停止`"
+                @click.stop="requestCancelJob(job)"
+                @keydown.stop
+              >
+                <AppIcon name="stop" :size="12" />
+                {{ cancelingJobId === job.id ? '送信中...' : isCancelPending(job) ? '停止要求済み' : '停止' }}
+              </button>
+              <button
+                v-if="isAdmin && isTerminal(job)"
+                type="button"
+                class="btn btn-secondary btn-xs job-delete-btn"
+                :id="`btn-delete-job-${job.id}`"
+                :disabled="deletingJobId === job.id"
+                :title="`ジョブ #${job.id} の履歴を削除`"
+                @click.stop="requestDeleteJob(job)"
+                @keydown.stop
+              >
+                <AppIcon name="trash" :size="13" />
+                削除
+              </button>
               <span
                 class="badge job-status"
                 :class="statusBadgeClass(job.status)"
@@ -275,6 +462,114 @@ onUnmounted(() => {
               </div>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-if="cancelTarget"
+      class="modal-backdrop"
+      role="presentation"
+      @click.self="closeCancelModal"
+    >
+      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="job-stop-modal-title" id="job-stop-modal">
+        <div class="modal-header">
+          <div>
+            <h3 class="modal-title" id="job-stop-modal-title">ジョブを停止</h3>
+            <div class="modal-subtitle">プラグインの実行を中断します</div>
+          </div>
+          <button class="btn-close" type="button" aria-label="閉じる" :disabled="cancelingJobId === cancelTarget.id" @click="closeCancelModal">
+            <AppIcon name="x" :size="18" />
+          </button>
+        </div>
+
+        <div class="modal-body">
+          <p class="confirm-message">
+            ジョブ <code>{{ cancelTarget.kind }}</code>（#{{ cancelTarget.id }}）に停止を要求します。
+            処理中の変換は区切りのよい時点で中断され、作成中の一時ファイルは削除されます。既存の出力ファイルや、すでに完了した処理は取り消されません。
+          </p>
+          <div v-if="cancelModalError" class="alert alert-error" role="alert">
+            <AppIcon name="warning" :size="16" />
+            <span>{{ cancelModalError }}</span>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button
+            type="button"
+            class="btn btn-secondary"
+            id="btn-cancel-job-stop"
+            :disabled="cancelingJobId === cancelTarget.id"
+            @click="closeCancelModal"
+          >
+            キャンセル
+          </button>
+          <button
+            type="button"
+            class="btn btn-danger"
+            id="btn-confirm-job-stop"
+            :disabled="cancelingJobId === cancelTarget.id"
+            @click="executeCancel"
+          >
+            <AppIcon name="stop" :size="13" />
+            {{ cancelingJobId === cancelTarget.id ? '送信中...' : '停止する' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-if="confirmAction"
+      class="modal-backdrop"
+      role="presentation"
+      @click.self="closeDeleteModal"
+    >
+      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="job-delete-modal-title" id="job-delete-modal">
+        <div class="modal-header">
+          <div>
+            <h3 class="modal-title" id="job-delete-modal-title">
+              {{ confirmAction.type === 'single' ? 'ジョブ履歴を削除' : '終了済み履歴を削除' }}
+            </h3>
+            <div class="modal-subtitle">この操作は元に戻せません</div>
+          </div>
+          <button class="btn-close" type="button" aria-label="閉じる" :disabled="!!deletingJobId || clearingHistory" @click="closeDeleteModal">
+            <AppIcon name="x" :size="18" />
+          </button>
+        </div>
+
+        <div class="modal-body">
+          <p v-if="confirmAction.type === 'single'" class="confirm-message">
+            ジョブ <code>{{ confirmAction.job.kind }}</code>（#{{ confirmAction.job.id }}）の履歴とイベントを削除します。監査ログは保持されます。
+          </p>
+          <p v-else class="confirm-message">
+            終了済みのジョブ履歴を削除します。実行中・待機中のジョブと、通知の送信待ちのジョブは残します。監査ログは保持されます。
+          </p>
+          <div v-if="deleteModalError" class="alert alert-error" role="alert">
+            <AppIcon name="warning" :size="16" />
+            <span>{{ deleteModalError }}</span>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button
+            type="button"
+            class="btn btn-secondary"
+            id="btn-cancel-job-delete"
+            :disabled="!!deletingJobId || clearingHistory"
+            @click="closeDeleteModal"
+          >
+            キャンセル
+          </button>
+          <button
+            type="button"
+            class="btn btn-danger"
+            id="btn-confirm-job-delete"
+            :disabled="!!deletingJobId || clearingHistory"
+            @click="executeDelete"
+          >
+            <AppIcon name="trash" :size="14" />
+            {{ deletingJobId || clearingHistory ? '削除中...' : '削除する' }}
+          </button>
         </div>
       </div>
     </div>
@@ -510,6 +805,34 @@ onUnmounted(() => {
   border-radius: var(--mop-radius-sm);
   font-weight: 600;
   flex-shrink: 0;
+}
+
+.job-stop-btn,
+.job-delete-btn {
+  gap: 4px;
+  color: var(--mop-text-muted);
+}
+
+.job-stop-btn:hover:not(:disabled) {
+  color: var(--mop-danger);
+  border-color: var(--mop-danger);
+}
+
+.job-delete-btn:hover:not(:disabled) {
+  color: var(--mop-danger);
+  border-color: var(--mop-danger);
+}
+
+.confirm-message {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.confirm-message code {
+  font-family: var(--font-mono);
+  font-size: 12px;
 }
 
 @media (max-width: 700px) {

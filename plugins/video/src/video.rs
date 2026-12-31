@@ -1,11 +1,14 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
-use anyhow::Context;
 use mop_plugin_common::archive::{self, ExtractLimits, ExtractTracker};
 use mop_plugin_common::classify::is_video_file;
-use mop_plugin_common::error::Reason;
+use mop_plugin_common::error::{ConvertError, Reason};
 use mop_plugin_common::paths::{output_base, unique_dest};
 use tracing::{info, warn};
 
@@ -28,28 +31,48 @@ pub struct VideoResult {
     pub error: Option<String>,
 }
 
-/// Transcode an individual input video file to HEVC MP4 in dest_dir.
-pub fn transcode_single_file(
+#[derive(Debug)]
+enum TranscodeError {
+    Canceled,
+    Failed(String),
+}
+
+impl From<TranscodeError> for String {
+    fn from(value: TranscodeError) -> Self {
+        match value {
+            TranscodeError::Canceled => "operation canceled".to_string(),
+            TranscodeError::Failed(message) => message,
+        }
+    }
+}
+
+fn transcode_single_file_cancellable(
     input_path: &Path,
     dest_path: &Path,
     work_dir: &Path,
     cfg: &VideoConfig,
     dry_run: bool,
-) -> Result<PathBuf, String> {
+    cancel: &AtomicBool,
+) -> Result<PathBuf, TranscodeError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(TranscodeError::Canceled);
+    }
     if dry_run {
         return Ok(dest_path.to_path_buf());
     }
 
     if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create dest dir: {e}"))?;
+        fs::create_dir_all(parent)
+            .map_err(|e| TranscodeError::Failed(format!("create dest dir: {e}")))?;
     }
-    fs::create_dir_all(work_dir).map_err(|e| format!("create work dir: {e}"))?;
+    fs::create_dir_all(work_dir)
+        .map_err(|e| TranscodeError::Failed(format!("create work dir: {e}")))?;
 
     let tmp_dest = tempfile::Builder::new()
         .prefix("transcode-")
         .suffix(".mp4")
         .tempfile_in(work_dir)
-        .map_err(|e| format!("create tempfile: {e}"))?;
+        .map_err(|e| TranscodeError::Failed(format!("create tempfile: {e}")))?;
     let tmp_path = tmp_dest.into_temp_path();
 
     // Command: ffmpeg -y -i <input> -c:v libx265 -profile:v main10 -pix_fmt yuv420p10le
@@ -76,14 +99,49 @@ pub fn transcode_single_file(
         .arg("+faststart")
         .arg(&tmp_path);
 
-    let output = cmd
-        .output()
-        .map_err(|e| format!("failed to run ffmpeg: {e}"))?;
-    if !output.status.success() {
-        let err_str = String::from_utf8_lossy(&output.stderr);
-        let last_lines: Vec<&str> = err_str.lines().rev().take(10).collect();
+    cmd.stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::null());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| TranscodeError::Failed(format!("failed to run ffmpeg: {e}")))?;
+    let stderr = child.stderr.take();
+    let stderr_handle = thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut pipe) = stderr {
+            let _ = pipe.read_to_string(&mut buf);
+        }
+        buf
+    });
+
+    let status = loop {
+        if cancel.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_handle.join();
+            return Err(TranscodeError::Canceled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(Duration::from_millis(100)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_handle.join();
+                return Err(TranscodeError::Failed(format!(
+                    "waiting for ffmpeg failed: {e}"
+                )));
+            }
+        }
+    };
+    let stderr_text = stderr_handle.join().unwrap_or_default();
+    if !status.success() {
+        let last_lines: Vec<&str> = stderr_text.lines().rev().take(10).collect();
         let summary = last_lines.into_iter().rev().collect::<Vec<_>>().join(" | ");
-        return Err(format!("ffmpeg failed: {summary}"));
+        return Err(TranscodeError::Failed(format!("ffmpeg failed: {summary}")));
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return Err(TranscodeError::Canceled);
     }
 
     // Persist temporary transcode to final dest_path.
@@ -94,10 +152,10 @@ pub fn transcode_single_file(
         let tmp_file_path = &persist_err.path;
         if let Err(e) = fs::copy(tmp_file_path, dest_path) {
             let _ = fs::remove_file(tmp_file_path);
-            return Err(format!(
+            return Err(TranscodeError::Failed(format!(
                 "failed to persist output {}: {e} (rename failed: {persist_err})",
                 dest_path.display()
-            ));
+            )));
         }
         let _ = fs::remove_file(tmp_file_path);
     }
@@ -106,7 +164,23 @@ pub fn transcode_single_file(
 }
 
 /// Convert a single video or video archive into HEVC MP4 in cfg.video_dir.
+#[cfg(test)]
 pub fn convert_one(input: &Path, cfg: &VideoConfig, opts: &VideoConvertOptions) -> VideoResult {
+    convert_one_cancellable(input, cfg, opts, &AtomicBool::new(false))
+}
+
+/// Convert a single video or archive while observing `cancel`. On
+/// cancellation partial temporary output is removed and the original input
+/// is never deleted.
+pub fn convert_one_cancellable(
+    input: &Path,
+    cfg: &VideoConfig,
+    opts: &VideoConvertOptions,
+    cancel: &AtomicBool,
+) -> VideoResult {
+    if cancel.load(Ordering::SeqCst) {
+        return canceled_result(Vec::new());
+    }
     if !input.exists() {
         return VideoResult {
             status: "failed",
@@ -141,7 +215,14 @@ pub fn convert_one(input: &Path, cfg: &VideoConfig, opts: &VideoConvertOptions) 
             final_dest.display()
         );
 
-        match transcode_single_file(input, &final_dest, &cfg.work_dir, cfg, opts.dry_run) {
+        match transcode_single_file_cancellable(
+            input,
+            &final_dest,
+            &cfg.work_dir,
+            cfg,
+            opts.dry_run,
+            cancel,
+        ) {
             Ok(out) => {
                 if cfg.delete_original && !opts.dry_run {
                     if let Err(e) = fs::remove_file(input) {
@@ -158,7 +239,8 @@ pub fn convert_one(input: &Path, cfg: &VideoConfig, opts: &VideoConvertOptions) 
                     error: None,
                 };
             }
-            Err(e) => {
+            Err(TranscodeError::Canceled) => return canceled_result(Vec::new()),
+            Err(TranscodeError::Failed(e)) => {
                 return VideoResult {
                     status: "failed",
                     reason: Some(Reason::UnsupportedFileType),
@@ -184,20 +266,19 @@ pub fn convert_one(input: &Path, cfg: &VideoConfig, opts: &VideoConvertOptions) 
         };
     }
 
-    let extract_res = (|| -> anyhow::Result<Vec<PathBuf>> {
-        let mut ar = archive::open(input, opts.password.as_deref())
-            .context("open archive with libarchive")?;
+    let extract_res = (|| -> Result<Vec<PathBuf>, ConvertError> {
+        let mut ar = archive::open(input, opts.password.as_deref())?;
         let limits = ExtractLimits::default();
         let mut tracker = ExtractTracker::new(&limits);
 
-        archive::extract(
+        archive::extract_cancellable(
             &mut ar,
             &work_sub,
             &limits,
             opts.password.is_some(),
             &mut tracker,
-        )
-        .map_err(|e| anyhow::anyhow!("streaming extraction: {e}"))?;
+            cancel,
+        )?;
 
         let mut found_videos = Vec::new();
         for entry in walkdir::WalkDir::new(&work_sub)
@@ -214,6 +295,10 @@ pub fn convert_one(input: &Path, cfg: &VideoConfig, opts: &VideoConvertOptions) 
 
     let extracted_videos = match extract_res {
         Ok(v) => v,
+        Err(ConvertError::Canceled) => {
+            let _ = fs::remove_dir_all(&work_sub);
+            return canceled_result(Vec::new());
+        }
         Err(e) => {
             let _ = fs::remove_dir_all(&work_sub);
             return VideoResult {
@@ -241,6 +326,10 @@ pub fn convert_one(input: &Path, cfg: &VideoConfig, opts: &VideoConvertOptions) 
     let mut outputs = Vec::new();
 
     for vid in &extracted_videos {
+        if cancel.load(Ordering::SeqCst) {
+            let _ = fs::remove_dir_all(&work_sub);
+            return canceled_result(outputs);
+        }
         let dest_filename = if extracted_videos.len() == 1 {
             format!("{archive_base}.mp4")
         } else {
@@ -259,9 +348,20 @@ pub fn convert_one(input: &Path, cfg: &VideoConfig, opts: &VideoConvertOptions) 
             final_dest.display()
         );
 
-        match transcode_single_file(vid, &final_dest, &cfg.work_dir, cfg, opts.dry_run) {
+        match transcode_single_file_cancellable(
+            vid,
+            &final_dest,
+            &cfg.work_dir,
+            cfg,
+            opts.dry_run,
+            cancel,
+        ) {
             Ok(out) => outputs.push(out),
-            Err(e) => {
+            Err(TranscodeError::Canceled) => {
+                let _ = fs::remove_dir_all(&work_sub);
+                return canceled_result(outputs);
+            }
+            Err(TranscodeError::Failed(e)) => {
                 if !opts.keep_work_dir_on_error {
                     let _ = fs::remove_dir_all(&work_sub);
                 }
@@ -278,6 +378,10 @@ pub fn convert_one(input: &Path, cfg: &VideoConfig, opts: &VideoConvertOptions) 
 
     let _ = fs::remove_dir_all(&work_sub);
 
+    if cancel.load(Ordering::SeqCst) {
+        return canceled_result(outputs);
+    }
+
     if cfg.delete_original && !opts.dry_run {
         let _ = fs::remove_file(input);
     }
@@ -286,6 +390,17 @@ pub fn convert_one(input: &Path, cfg: &VideoConfig, opts: &VideoConvertOptions) 
     VideoResult {
         status: "success",
         reason: None,
+        output: first,
+        outputs,
+        error: None,
+    }
+}
+
+fn canceled_result(outputs: Vec<PathBuf>) -> VideoResult {
+    let first = outputs.first().cloned();
+    VideoResult {
+        status: "canceled",
+        reason: Some(Reason::Canceled),
         output: first,
         outputs,
         error: None,
@@ -380,5 +495,64 @@ mod tests {
         assert!(out.to_string_lossy().contains("clip (1).mp4"));
         assert!(out.exists());
         assert!(existing.exists());
+    }
+
+    #[test]
+    fn test_cancel_kills_ffmpeg_cleans_temp_and_keeps_original() {
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::Duration;
+
+        let tmp = tempdir().unwrap();
+        let input = tmp.path().join("long_input.mp4");
+        let status = Command::new("ffmpeg")
+            .arg("-y")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("testsrc=duration=8:size=640x480:rate=24")
+            .arg("-c:v")
+            .arg("mpeg4")
+            .arg(&input)
+            .output()
+            .unwrap();
+        assert!(status.status.success());
+
+        let mut cfg = VideoConfig::default();
+        cfg.video_dir = tmp.path().join("out");
+        cfg.work_dir = tmp.path().join("work");
+        cfg.preset = "veryslow".to_string();
+        cfg.crf = 28;
+        cfg.delete_original = true;
+
+        let opts = VideoConvertOptions {
+            password: None,
+            dry_run: false,
+            keep_work_dir_on_error: false,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_input = input.clone();
+        let worker = thread::spawn(move || {
+            convert_one_cancellable(&worker_input, &cfg, &opts, &worker_cancel)
+        });
+        thread::sleep(Duration::from_millis(200));
+        cancel.store(true, Ordering::SeqCst);
+
+        let res = worker.join().unwrap();
+        assert_eq!(res.status, "canceled");
+        assert_eq!(res.reason, Some(Reason::Canceled));
+        assert!(input.exists(), "original video must remain after cancel");
+        let output_files: Vec<_> = fs::read_dir(tmp.path().join("out"))
+            .map(|rd| rd.filter_map(|e| e.ok()).collect())
+            .unwrap_or_default();
+        assert!(
+            output_files.is_empty(),
+            "no partial final output should remain"
+        );
+        let work_files: Vec<_> = fs::read_dir(tmp.path().join("work"))
+            .map(|rd| rd.filter_map(|e| e.ok()).collect())
+            .unwrap_or_default();
+        assert!(work_files.is_empty(), "partial ffmpeg temp must be removed");
     }
 }

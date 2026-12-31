@@ -1,5 +1,5 @@
 use crate::ring_buffer::ResourceLogBuffer;
-use crate::traits::{LogLine, ResourceDetail, ResourceEvent};
+use crate::traits::{LogLine, ResourceDetail, ResourceEvent, SystemdUnitCandidate};
 use chrono::{DateTime, TimeZone, Utc};
 use futures_util::StreamExt;
 use journald_query::tail::{JournalTail, TailConfig};
@@ -12,6 +12,19 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, RwLock};
 use zbus::Connection;
+
+type SystemdUnitEntry = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    zbus::zvariant::OwnedObjectPath,
+    u32,
+    String,
+    zbus::zvariant::OwnedObjectPath,
+);
 
 pub struct SystemdCollector {
     config: SystemdResourcesConfig,
@@ -206,6 +219,52 @@ impl SystemdCollector {
                     });
             }
         });
+    }
+
+    pub async fn list_candidates(&self) -> Result<Vec<SystemdUnitCandidate>, AppError> {
+        let conn = Connection::system().await.map_err(|e| {
+            AppError::Internal(format!(
+                "System D-Bus is not available for unit discovery: {e}"
+            ))
+        })?;
+        let reply = conn
+            .call_method(
+                Some("org.freedesktop.systemd1"),
+                "/org/freedesktop/systemd1",
+                Some("org.freedesktop.systemd1.Manager"),
+                "ListUnits",
+                &(),
+            )
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to list systemd units: {e}")))?;
+        let units: Vec<SystemdUnitEntry> = reply
+            .body()
+            .deserialize()
+            .map_err(|e| AppError::Internal(format!("Failed to decode systemd unit list: {e}")))?;
+
+        let mut candidates: Vec<SystemdUnitCandidate> = units
+            .into_iter()
+            .filter_map(
+                |(name, description, load_state, active_state, sub_state, _, _, _, _, _)| {
+                    if name.is_empty() {
+                        return None;
+                    }
+                    Some(SystemdUnitCandidate {
+                        name,
+                        description,
+                        load_state,
+                        active_state,
+                        sub_state,
+                    })
+                },
+            )
+            .collect();
+        candidates.sort_by(|a, b| {
+            let a_active = a.active_state == "active";
+            let b_active = b.active_state == "active";
+            b_active.cmp(&a_active).then_with(|| a.name.cmp(&b.name))
+        });
+        Ok(candidates)
     }
 
     pub async fn list_resources(&self) -> Result<Vec<Resource>, AppError> {

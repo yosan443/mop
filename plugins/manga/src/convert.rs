@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::{debug, info, warn};
 
@@ -71,6 +72,18 @@ pub fn log_status(result: &ConvertResult, input: &Path) {
 
 /// Convert a single archive to one or more WebP-based CBZs.
 pub fn convert_one(input: &Path, cfg: &MangaConfig, opts: &ConvertOptions) -> ConvertResult {
+    convert_one_cancellable(input, cfg, opts, &AtomicBool::new(false))
+}
+
+/// Convert a single archive while observing `cancel` at safe checkpoints.
+/// Cancellation discards only hidden staging files and the per-job temporary
+/// work directory; existing final media files are never deleted.
+pub fn convert_one_cancellable(
+    input: &Path,
+    cfg: &MangaConfig,
+    opts: &ConvertOptions,
+    cancel: &AtomicBool,
+) -> ConvertResult {
     debug!("status=started input={}", input.display());
 
     let result =
@@ -86,7 +99,7 @@ pub fn convert_one(input: &Path, cfg: &MangaConfig, opts: &ConvertOptions) -> Co
             }
         };
 
-    let outcome = run(input, cfg, opts);
+    let outcome = run(input, cfg, opts, cancel);
     let res = match outcome {
         Err(ConvertError::OutputExists) => result(
             "skipped",
@@ -100,6 +113,15 @@ pub fn convert_one(input: &Path, cfg: &MangaConfig, opts: &ConvertOptions) -> Co
         Err(ConvertError::PasswordRequired) => result(
             "skipped",
             Some(Reason::PasswordRequired),
+            None,
+            Vec::new(),
+            None,
+            None,
+            None,
+        ),
+        Err(ConvertError::Canceled) => result(
+            "canceled",
+            Some(Reason::Canceled),
             None,
             Vec::new(),
             None,
@@ -187,11 +209,19 @@ fn output_path(input: &Path, cfg: &MangaConfig) -> PathBuf {
     cfg.output_dir.join(paths::output_stem(input))
 }
 
+fn is_canceled(cancel: &AtomicBool) -> bool {
+    cancel.load(Ordering::SeqCst)
+}
+
 fn run(
     input: &Path,
     cfg: &MangaConfig,
     opts: &ConvertOptions,
+    cancel: &AtomicBool,
 ) -> Result<Vec<VolumeOutcome>, ConvertError> {
+    if is_canceled(cancel) {
+        return Err(ConvertError::Canceled);
+    }
     // Validate the input is a regular file.
     let meta = fs::metadata(input)?;
     if !meta.is_file() {
@@ -212,13 +242,13 @@ fn run(
     let outer_stem = paths::output_base(input);
 
     if !cfg.split_volumes {
-        return run_legacy(input, cfg, opts, &outer_stem);
+        return run_legacy(input, cfg, opts, &outer_stem, cancel);
     }
 
     let has_password = opts.password.is_some();
 
     if opts.dry_run {
-        return dry_run(input, cfg, has_password, &outer_stem);
+        return dry_run(input, cfg, has_password, &outer_stem, cancel);
     }
 
     // Unique temp work dir under cfg.work_dir.
@@ -251,14 +281,24 @@ fn run(
     // Extract to <work>/raw preserving structure.
     let raw = work.join("raw");
     fs::create_dir_all(&raw)?;
-    let extracted = match archive::extract(&mut archive, &raw, &limits, has_password, &mut tracker)
-    {
+    let extracted = match archive::extract_cancellable(
+        &mut archive,
+        &raw,
+        &limits,
+        has_password,
+        &mut tracker,
+        cancel,
+    ) {
         Ok(r) => r,
         Err(e) => {
-            cleanup(opts.keep_work_dir_on_error);
+            cleanup(opts.keep_work_dir_on_error && !matches!(e, ConvertError::Canceled));
             return Err(e);
         }
     };
+    if is_canceled(cancel) {
+        cleanup(false);
+        return Err(ConvertError::Canceled);
+    }
 
     if extracted.file_count == 0 {
         cleanup(false);
@@ -270,10 +310,26 @@ fn run(
 
     // Peel single-directory wrappers (repeatedly).
     let mut root = raw;
-    unwrap_wrappers(&mut root)?;
+    if let Err(e) = unwrap_wrappers(&mut root, cancel) {
+        cleanup(opts.keep_work_dir_on_error && !matches!(e, ConvertError::Canceled));
+        return Err(e);
+    }
 
     // Re-expand nested archives (depth-limited, cumulative limits).
-    unpack_nested(&root, cfg, &mut tracker, cfg.max_nested_extract_depth)?;
+    if let Err(e) = unpack_nested(
+        &root,
+        cfg,
+        &mut tracker,
+        cfg.max_nested_extract_depth,
+        cancel,
+    ) {
+        cleanup(opts.keep_work_dir_on_error && !matches!(e, ConvertError::Canceled));
+        return Err(e);
+    }
+    if is_canceled(cancel) {
+        cleanup(false);
+        return Err(ConvertError::Canceled);
+    }
 
     // Detect volume units.
     let units = layout::find_volumes(&root, cfg, &outer_stem)?;
@@ -306,6 +362,11 @@ fn run(
     let mut built: Vec<BuiltVolume> = Vec::new();
     let mut failed: Option<ConvertError> = None;
     for (i, unit) in units.iter().enumerate() {
+        if is_canceled(cancel) {
+            discard_staged(&built);
+            cleanup(false);
+            return Err(ConvertError::Canceled);
+        }
         let file_name = title::volume_file_name(&series, &unit.volume_key, &unit.raw_name);
         let dest_dir = if low_confidence_unit(unit, &units) {
             review_root.clone()
@@ -331,9 +392,14 @@ fn run(
         fs::create_dir_all(&staging)?;
 
         let mut pages: u32 = 0;
-        if let Err(e) = stage_files(&unit.dir, &staging, cfg, &mut pages) {
+        if let Err(e) = stage_files(&unit.dir, &staging, cfg, &mut pages, cancel) {
             failed = Some(e);
             break;
+        }
+        if is_canceled(cancel) {
+            discard_staged(&built);
+            cleanup(false);
+            return Err(ConvertError::Canceled);
         }
 
         // Carry the outer ComicInfo.xml into the volume, then fill in
@@ -352,6 +418,12 @@ fn run(
 
         match cbz::stage_cbz(&staging, &dest_dir, &file_name) {
             Ok(staged) => {
+                if is_canceled(cancel) {
+                    staged.discard();
+                    discard_staged(&built);
+                    cleanup(false);
+                    return Err(ConvertError::Canceled);
+                }
                 info!(
                     "status=volume input={} output={} pages={}",
                     input.display(),
@@ -369,8 +441,13 @@ fn run(
 
     if let Some(e) = failed {
         discard_staged(&built);
-        cleanup(opts.keep_work_dir_on_error);
+        cleanup(opts.keep_work_dir_on_error && !matches!(e, ConvertError::Canceled));
         return Err(e);
+    }
+    if is_canceled(cancel) {
+        discard_staged(&built);
+        cleanup(false);
+        return Err(ConvertError::Canceled);
     }
 
     cleanup(false);
@@ -504,8 +581,11 @@ fn low_confidence_unit(unit: &VolumeUnit, units: &[VolumeUnit]) -> bool {
 
 /// Strip single-directory wrappers: while the root contains no files and
 /// exactly one subdirectory, descend into it.
-fn unwrap_wrappers(root: &mut PathBuf) -> Result<(), ConvertError> {
+fn unwrap_wrappers(root: &mut PathBuf, cancel: &AtomicBool) -> Result<(), ConvertError> {
     loop {
+        if is_canceled(cancel) {
+            return Err(ConvertError::Canceled);
+        }
         let mut files = 0usize;
         let mut dirs = Vec::new();
         for entry in fs::read_dir(&*root)? {
@@ -538,7 +618,11 @@ fn unpack_nested(
     cfg: &MangaConfig,
     tracker: &mut archive::ExtractTracker,
     depth: usize,
+    cancel: &AtomicBool,
 ) -> Result<(), ConvertError> {
+    if is_canceled(cancel) {
+        return Err(ConvertError::Canceled);
+    }
     if depth == 0 {
         return Ok(());
     }
@@ -551,6 +635,9 @@ fn unpack_nested(
         .collect();
 
     for ar in archives {
+        if is_canceled(cancel) {
+            return Err(ConvertError::Canceled);
+        }
         let mut handle = match archive::open(&ar, None) {
             Ok(a) => a,
             Err(e) => {
@@ -563,7 +650,7 @@ fn unpack_nested(
         let dest = paths::unique_dest(&parent.join(stem));
         fs::create_dir_all(&dest)?;
         let limits = cfg.as_extract_limits();
-        match archive::extract(&mut handle, &dest, &limits, false, tracker) {
+        match archive::extract_cancellable(&mut handle, &dest, &limits, false, tracker, cancel) {
             Ok(_) => {
                 debug!(
                     "unpacked nested archive {} -> {}",
@@ -579,14 +666,15 @@ fn unpack_nested(
                 match e {
                     ConvertError::LimitExceeded(_)
                     | ConvertError::UnsafePath(_)
-                    | ConvertError::PasswordRequired => return Err(e),
+                    | ConvertError::PasswordRequired
+                    | ConvertError::Canceled => return Err(e),
                     other => warn!("skipping nested archive {}: {other}", ar.display()),
                 }
             }
         }
     }
 
-    unpack_nested(root, cfg, tracker, depth - 1)
+    unpack_nested(root, cfg, tracker, depth - 1, cancel)
 }
 
 /// Series name: outer input stem with its volume token stripped; fall back to
@@ -611,7 +699,11 @@ fn run_legacy(
     cfg: &MangaConfig,
     opts: &ConvertOptions,
     outer_stem: &str,
+    cancel: &AtomicBool,
 ) -> Result<Vec<VolumeOutcome>, ConvertError> {
+    if is_canceled(cancel) {
+        return Err(ConvertError::Canceled);
+    }
     let final_path = output_path(input, cfg);
 
     // Early output-exists check (cheap; avoids wasted CPU). Without a
@@ -623,7 +715,7 @@ fn run_legacy(
     let has_password = opts.password.is_some();
 
     if opts.dry_run {
-        return dry_run(input, cfg, has_password, outer_stem);
+        return dry_run(input, cfg, has_password, outer_stem, cancel);
     }
 
     fs::create_dir_all(&cfg.work_dir)?;
@@ -651,14 +743,24 @@ fn run_legacy(
     fs::create_dir_all(&raw)?;
     let limits = cfg.as_extract_limits();
     let mut tracker = archive::ExtractTracker::new(&limits);
-    let extracted = match archive::extract(&mut archive, &raw, &limits, has_password, &mut tracker)
-    {
+    let extracted = match archive::extract_cancellable(
+        &mut archive,
+        &raw,
+        &limits,
+        has_password,
+        &mut tracker,
+        cancel,
+    ) {
         Ok(r) => r,
         Err(e) => {
-            cleanup(opts.keep_work_dir_on_error);
+            cleanup(opts.keep_work_dir_on_error && !matches!(e, ConvertError::Canceled));
             return Err(e);
         }
     };
+    if is_canceled(cancel) {
+        cleanup(false);
+        return Err(ConvertError::Canceled);
+    }
 
     if extracted.file_count == 0 {
         cleanup(false);
@@ -672,9 +774,13 @@ fn run_legacy(
     fs::create_dir_all(&staging)?;
 
     let mut pages: u32 = 0;
-    if let Err(e) = stage_files(&raw, &staging, cfg, &mut pages) {
-        cleanup(opts.keep_work_dir_on_error);
+    if let Err(e) = stage_files(&raw, &staging, cfg, &mut pages, cancel) {
+        cleanup(opts.keep_work_dir_on_error && !matches!(e, ConvertError::Canceled));
         return Err(e);
+    }
+    if is_canceled(cancel) {
+        cleanup(false);
+        return Err(ConvertError::Canceled);
     }
 
     let out_name = paths::output_stem(input);
@@ -685,6 +791,11 @@ fn run_legacy(
             return Err(e);
         }
     };
+    if is_canceled(cancel) {
+        staged.discard();
+        cleanup(false);
+        return Err(ConvertError::Canceled);
+    }
     cleanup(false);
     finalize(vec![BuiltVolume { staged, pages }], cfg)
 }
@@ -696,6 +807,7 @@ fn stage_files(
     staging: &Path,
     cfg: &MangaConfig,
     pages: &mut u32,
+    cancel: &AtomicBool,
 ) -> Result<(), ConvertError> {
     let mut files: Vec<PathBuf> = walkdir::WalkDir::new(raw)
         .follow_links(false)
@@ -707,6 +819,9 @@ fn stage_files(
     files.sort();
 
     for path in files {
+        if is_canceled(cancel) {
+            return Err(ConvertError::Canceled);
+        }
         let rel = path
             .strip_prefix(raw)
             .map_err(|_| ConvertError::Convert("internal: path outside raw tree".into()))?;
@@ -750,12 +865,16 @@ fn dry_run(
     cfg: &MangaConfig,
     has_password: bool,
     outer_stem: &str,
+    cancel: &AtomicBool,
 ) -> Result<Vec<VolumeOutcome>, ConvertError> {
     let mut archive = archive::open(input, None)?;
     let mut count = 0usize;
     let mut encrypted = false;
     let mut image_count = 0usize;
     loop {
+        if is_canceled(cancel) {
+            return Err(ConvertError::Canceled);
+        }
         let entry = match archive.next_entry() {
             Ok(Some(e)) => e,
             Ok(None) => break,
@@ -1051,5 +1170,80 @@ mod tests {
             ..pub_cfg
         };
         assert!(publish::destination_blocked(&output_cbz, &pub_cfg_over).unwrap());
+    }
+
+    #[test]
+    fn canceled_conversion_cleans_work_and_preserves_existing_output() {
+        use std::io::Write as _;
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::Duration;
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("cancel.zip");
+        {
+            let file = fs::File::create(&input).unwrap();
+            let mut zip = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            for i in 0..3000 {
+                zip.start_file(format!("p{i:04}.txt"), opts).unwrap();
+                zip.write_all(b"x").unwrap();
+            }
+            zip.finish().unwrap();
+        }
+
+        let out = tmp.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        let existing = out.join("cancel.cbz");
+        fs::write(&existing, b"existing media must survive cancel").unwrap();
+        let work_dir = tmp.path().join("work");
+
+        let mut cfg = test_cfg(out.clone(), None);
+        cfg.work_dir = work_dir.clone();
+        cfg.split_volumes = false;
+        cfg.keep_non_images = true;
+        cfg.overwrite = true;
+        let opts = ConvertOptions {
+            password: None,
+            keep_work_dir_on_error: true,
+            dry_run: false,
+        };
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let watcher_cancel = Arc::clone(&cancel);
+        let watcher_dir = work_dir.clone();
+        let watcher = thread::spawn(move || {
+            for _ in 0..5000 {
+                if let Ok(entries) = fs::read_dir(&watcher_dir) {
+                    if entries.count() > 0 {
+                        watcher_cancel.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+
+        let res = convert_one_cancellable(&input, &cfg, &opts, &cancel);
+        watcher.join().unwrap();
+
+        assert_eq!(res.status, "canceled");
+        assert_eq!(res.reason, Some(Reason::Canceled));
+        assert!(res.error.is_none());
+        assert_eq!(read(&existing), b"existing media must survive cancel");
+        assert!(input.exists(), "source archive must not be deleted");
+        let leftovers: Vec<_> = fs::read_dir(&work_dir)
+            .map(|rd| rd.filter_map(|e| e.ok()).collect())
+            .unwrap_or_default();
+        assert!(
+            leftovers.is_empty(),
+            "job work dir must be cleaned on cancel"
+        );
+        assert!(out.read_dir().unwrap().all(|e| {
+            let name = e.unwrap().file_name().to_string_lossy().into_owned();
+            !name.starts_with(".mop-manga-tmp")
+        }));
     }
 }

@@ -147,6 +147,9 @@ case "$1" in
         if getent group systemd-journal >/dev/null; then
             adduser mop systemd-journal || true
         fi
+        if getent group docker >/dev/null; then
+            adduser mop docker || true
+        fi
 
         # Set permissions for state directories.
         # /var/lib/mop is owned by mop (0711): the daemon can create its
@@ -166,7 +169,13 @@ case "$1" in
         if [ ! -f /etc/mop/config.toml ] && [ -f /etc/mop/config.toml.example ]; then
             cp /etc/mop/config.toml.example /etc/mop/config.toml
             chown root:mop /etc/mop/config.toml
-            chmod 0640 /etc/mop/config.toml
+            chmod 0660 /etc/mop/config.toml
+        fi
+        # The web UI applies host config changes as the mop service user.
+        # Keep the file root-owned while allowing the mop group to write it.
+        if [ -f /etc/mop/config.toml ]; then
+            chown root:mop /etc/mop/config.toml
+            chmod 0660 /etc/mop/config.toml
         fi
 
         # Generate polkit rules if mop binary is available
