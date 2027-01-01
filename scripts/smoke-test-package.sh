@@ -152,6 +152,12 @@ done
 
 # Extract all 5 packages
 dpkg-deb -x "${MOP_DEB}" "${TMP_DIR}"
+PACKAGED_POLKIT_RULE="${TMP_DIR}/usr/share/polkit-1/rules.d/49-mop.rules"
+grep -q "mop-plugin-" "${PACKAGED_POLKIT_RULE}"
+if grep -qE "manage-unit-files|!unit" "${PACKAGED_POLKIT_RULE}"; then
+    echo "ERROR: packaged polkit rule grants broad systemd permissions" >&2
+    exit 1
+fi
 dpkg-deb -x "${MANGA_DEB}" "${TMP_DIR}"
 dpkg-deb -x "${VIDEO_DEB}" "${TMP_DIR}"
 dpkg-deb -x "${DOWNLOAD_DEB}" "${TMP_DIR}"
