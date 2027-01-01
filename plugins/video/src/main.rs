@@ -14,6 +14,7 @@ mod inspect;
 mod rpc;
 mod video;
 mod watcher;
+#[cfg(test)]
 mod worker;
 
 use mop_plugin_sdk::{RpcError, RpcRequest, RpcResponse};

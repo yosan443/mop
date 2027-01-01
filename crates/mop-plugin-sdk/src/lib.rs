@@ -549,6 +549,16 @@ impl RuntimeStatus {
 
 // Plugin -> Host Notifications
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobAutoStartParams {
+    pub job_id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub params: serde_json::Value,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobProgressParams {
     pub job_id: String,
     pub percent: u8,

@@ -5,6 +5,7 @@
 - 対象読者: 実装者および AI コーディングエージェント
 - この文書は mop v1 の唯一の仕様の正 (source of truth) とする。会話メモやコードコメントより優先する。
 - 変更履歴: 0.2 — E2E テスト方針 (§20) を拡張、mop-watch のテスト用抽象化 (§9.5) を追加、CI 要件を明記
+- 変更履歴: 0.3 — 自動ジョブの可視化・手動/自動フィルタ、watcher の安定確認と部分ダウンロード対策、torrent 完了ファイルの引き渡しを追加 (§7.1, §10, §12, §13.3, §16.3, §17, §22.5, §23.2)
 
 ---
 
@@ -273,6 +274,8 @@ CREATE TABLE jobs (
   id          TEXT PRIMARY KEY,
   kind        TEXT NOT NULL,                -- resource.action | manga.convert 等
   plugin_id   TEXT,
+  trigger     TEXT NOT NULL DEFAULT 'manual' -- manual | automatic
+              CHECK (trigger IN ('manual', 'automatic')),
   status      TEXT NOT NULL,                -- queued | running | succeeded | failed | canceled
   params_json TEXT NOT NULL,
   created_by  TEXT NOT NULL,
@@ -395,6 +398,8 @@ CREATE TABLE app_settings (
 - ジョブ停止は operator 以上が `POST /api/v1/jobs/{id}/cancel` で要求する。viewer は 403、未認証は 401、終端ジョブとホスト実行ジョブ (`plugin_id` なし) は 409 を返す。状態変更 API としてサーバー側で Origin チェックとレート制限を適用し、監査 `job.cancel` に結果・理由・プラグイン ID・元の状態だけを記録し、リクエスト本文や変換対象のパスは記録しない
 - プラグインジョブの停止要求はプラグインへ `job.cancel` (`{ job_id }`) を転送する。受付時は `202 Accepted` と `{ job_id, status: "cancel_requested" }` を返し、DB の状態はプラグインの `job.finished` (`status: "canceled"`) で確定する。プラグインのプロセス・ソケットが存在しない場合は再開できないため、ホストが即座に `canceled` へ遷移させて `202` と `{ job_id, status: "canceled" }` を返す。停止要求と完了が競合した場合は先に確定した状態を優先する
 - プラグインは `job.cancel` で対象ジョブの実行を中断し、一時ファイル・ワークディレクトリだけを片付けてから `job.finished` (`status: "canceled"`) を通知する。既存の完成メディアや元ファイルを削除してはならない。停止要求中も新規の `job.cancel` は受付可能とし、終端済み・未知のジョブへの `job.cancel` はエラーを返す
+- ジョブには実行元 `trigger` (`manual` | `automatic`) を持たせる。既存の `plugin.submit` やホスト操作 API から投入するジョブは `manual`、プラグインの watcher 等が自動実行するジョブは `automatic` とする。`automatic` ジョブも通常のジョブとして `job_events`・SSE・停止・履歴削除・完了通知の対象にする。`created_by` は `automatic`、初期状態は `running` とし、存在しない・capability 外の種別、重複 ID、不正な ULID は拒否する
+- watcher による自動変換は、ファイル名・拡張子・サイズ・一時ファイル除外を満たす通常ファイルだけを候補とし、変更が止まったことを一定間隔で複数回確認できた後にだけ `automatic` ジョブを開始する。作業中・一時ファイル・空ファイルは候補にしない。Manga の自動 watcher はアーカイブ拡張子のみ、Video は動画拡張子のみを扱い、未知ファイルを移動しない。自動変換は元ファイルを削除せず（Video は `delete_original=false` を強制）、キャンセル・失敗時も元ファイルを残す。`scan_on_start` は既存候補の安定確認を開始するだけで、確認前に即時投入しない
 
 ---
 
@@ -431,7 +436,7 @@ CREATE TABLE app_settings (
 | GET | `/resources/{id}/logs` | viewer+ | ログスナップショット |
 | GET | `/resources/{id}/logs/stream` | viewer+ | ログ SSE |
 | POST | `/resources/{id}/actions` | operator+ | `{ "action": "restart" }` → 202 + job_id |
-| GET | `/jobs` | viewer+ | ジョブ一覧 |
+| GET | `/jobs` | viewer+ | ジョブ一覧。任意クエリ `trigger=manual|automatic`、`sort=created_at|trigger`、`order=asc|desc`（未指定は全実行元・`created_at` 降順）。許可値以外は 400 を返し、フィルタ後に最大 100 件を返す |
 | POST | `/jobs/{id}/cancel` | operator+ | 待機・実行中ジョブの停止要求 → 202 (終端・ホスト実行ジョブは 409) |
 | DELETE | `/jobs/{id}` | admin | 終端ジョブ履歴の個別削除 (実行中・通知待ちは 409) |
 | DELETE | `/jobs` | admin | 終端ジョブ履歴の一括削除 (実行中・通知待ちはスキップ) |
@@ -521,7 +526,7 @@ capability は v1 ではこの 6 種のみ: `filesystem_read` / `filesystem_writ
 
 - プラグインは `/run/mop/plugins/<id>.sock` に JSON-RPC サーバーを立てる
 - プラグインの stdout/stderr はホストが収集し、`plugin_id` 付きの構造化ログとして扱う (RPC と混ぜない)
-- プラグインからホストへのイベントは `/run/mop/host.sock` へ接続して notification を送る
+- プラグインからホストへのイベントは `/run/mop/host.sock` へ接続して notification を送る。ホストは受信した notification ごとに成功/失敗の ACK を同じ接続へ返す。ACK を必要としない通知は接続を閉じてもよい
 
 ホスト → プラグイン:
 
@@ -541,6 +546,7 @@ capability は v1 ではこの 6 種のみ: `filesystem_read` / `filesystem_writ
 
 | メソッド | 説明 |
 |---|---|
+| `job.auto_start` | `{ job_id, kind, params, source? }`。プラグインの watcher が自動ジョブを開始する。ホストは接続元 PID を登録済みプラグインへ対応付け、manifest の許可ジョブ種別・ULID・ID 重複・kind 長・source 長・params サイズを検証してから `automatic` ジョブを作成する。成功/失敗を同じ接続に 1 行の JSON (`{ ok: true }` または `{ ok: false, error }`) で返し、プラグインは成功時だけ実行を継続する |
 | `job.progress` | `{ job_id, percent, message }` |
 | `job.log` | `{ job_id, level, message }` |
 | `job.finished` | `{ job_id, status, error? }` |
@@ -656,7 +662,7 @@ mop.service start
 | `/register` | 登録 (モード依存) | 未認証 |
 | `/` | ダッシュボード (リソース概要・グループ表示、有効な UI プラグインへのショートカット) | viewer+ |
 | `/resources/:id` | リソース詳細 (状態・ログ・操作) | viewer+ |
-| `/jobs` | ジョブ一覧・詳細・停止 UI (停止操作は operator+) | viewer+ |
+| `/jobs` | ジョブ一覧・詳細・停止 UI。全件/手動/自動の実行元フィルタ、新しい順/古い順/実行元順の並び替え、実行元バッジ、停止操作 (operator+)、履歴削除 (admin) | viewer+ |
 | `/plugins` | プラグイン一覧・有効化 | admin |
 | `/plugins/:id` | プラグイン設定 (Save/Apply/diff) | admin |
 | `/settings` | ホスト設定 | admin |
@@ -690,7 +696,17 @@ mop.service start
 
 `watch_dirs`, `output_dir`, `video_dir`, `unknown_dir`, `work_dir`, `workers`, `webp_quality`, `lossless`, `keep_non_images`, `remove_macos_metadata`, `overwrite`, `images_only`, `dry_run`, `manga_image_threshold`, `delete_original`, `max_input_size_gib`, `max_extracted_size_gib`, `max_file_count`, `reject_symlinks`, `scan_on_start`
 
-### 17.3 ハードリミット (UI や capability で緩和禁止)
+### 17.3 watcher と自動ジョブ
+
+- `notify` の create / modify / close-write で候補を登録・リセットし、remove で取り消す
+- 候補は通常ファイル・サイズ 1 以上・対応拡張子・出力/未知/作業ディレクトリ外・一時ファイル名でないこと（先頭 `.`、`.tmp`、`.part`、`.crdownload`、`.download`、`.aria2`、`.!qB`）
+- ファイルの識別子・サイズ・mtime が 2 秒間隔の連続 3 回の確認で変わらない場合だけ準備完了とする（最短 6 秒）。変更を検知したら待機をリセットする
+- `scan_on_start` は既存候補を同じ安定確認へ登録するが、起動直後に投入しない
+- 準備完了したファイルはプラグインが ULID と `job.auto_start` を送り、ホストの ACK 後に `manga.convert` / `video.convert` を実行する。ACK が得られない場合は実行しない。停止トークンは ACK 待ち前に登録する
+- 自動 watcher は Manga がアーカイブ拡張子のみ、Video が動画拡張子のみを処理し、未知ファイルを移動しない。Video の自動変換は元ファイルを削除しない
+- 自動ジョブもジョブ一覧に表示し、実行元フィルタ・並び替え・停止・履歴削除の対象にする
+
+### 17.4 ハードリミット (UI や capability で緩和禁止)
 
 - アーカイブ内パスの検証 (絶対パス・`..`・base 外への脱出を拒否)
 - symlink 拒否オプション、展開総量・ファイル数上限
@@ -699,7 +715,7 @@ mop.service start
 - 1 ジョブ 1 スレッド (libarchive は !Sync、libvips の VipsImage は !Send)
 - libvips の VipsApp をプラグインプロセス寿命と一致させる
 
-### 17.4 依存とパッケージ
+### 17.5 依存とパッケージ
 
 libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga` は mop コアとは別の `.deb` とする。
 
@@ -731,7 +747,7 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
 5. プラグインはホストと別プロセス・別ユーザーで実行する
 6. プラグインの Unix socket は `0660` + 所有者制限
 7. バックアップに平文の秘密情報を含めない
-8. §17.3 のハードリミットを UI・設定・capability で無効化できない
+8. §17.4 のハードリミットを UI・設定・capability で無効化できない
 9. 認可判定は必ずサーバー側で行う
 10. 状態変更 API は Origin チェックとレート制限を必須とする
 11. プラグインが扱う既存外部ディレクトリは、自動作成せず、symlink を含まず、
@@ -878,7 +894,8 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
 ### 22.5 完了通知
 
 - 所有者検証を通過した既存ホスト登録ジョブの `job.finished` を通知対象にする。
-  watcher のローカル処理のジョブ化は M7 の対象外。
+  watcher の自動変換も §17.3 の通りジョブとして登録するため、通常のジョブと同じく
+  完了通知の対象にする。
 - 通知先未設定は無通信。ホスト設定で HTTP(S) の endpoint と ntfy topic を指定する。
   認証は秘密ファイル／環境変数参照。URL 内認証情報と redirect を拒否する。
 - 終端遷移と送信待ち登録を同一 transaction で処理し、重複イベントを二重登録しない。
@@ -952,6 +969,13 @@ v1.0.0 後の追加機能。§13・§19 のプラグイン分離、capability �
   - `enable_dht` (既定 true)
   - `enable_utp` (既定 true。true は TCP+uTP、false は TCP のみ)
   - `allow_private_networks` (既定 false。`torrent_url` 取得時の宛先制限)
+  - `completed_dir` (既定 null)。完成した torrent ファイルを引き渡す既存の任意ディレクトリ。
+    自動作成せず、`download_dir` / `state_dir` との包含・重複、symlink、保護領域を拒否する。
+    完成判定後のファイルだけを相対レイアウトを保って引き渡し、`download_dir` 側の元ファイルは
+    削除・変更せずシードを継続できるようにする。同一 filesystem は hard link、それ以外は
+    引き渡し先の隠し一時ファイルへ copy 後に hard link で公開し、既存ファイルを上書きしない。
+    不安全な相対パス・symlink 経路・欠損ファイルはスキップし、同じ torrent の処理済みファイルを
+    重複処理しない。完了前には何も引き渡さない。
 - カスタム RPC (host proxy の既定により operator+):
   - `torrents.list` — id/hash, name, state, progress, downloaded_bytes, total_bytes,
     download_bps, upload_bps, peers, error
@@ -967,7 +991,7 @@ v1.0.0 後の追加機能。§13・§19 のプラグイン分離、capability �
     実行中は最大 10 件、記録は最大 50 件に制限する。
   - `torrents.dismiss` — `{ id }`。終端状態 (`added|failed`) の記録のみ削除する。
   - `torrents.diagnostics` — 任意 `{ id }`。セッション状態、listen_port、DHT/uTP、
-    private 設定、download_dir/state_dir と、指定時は torrent の統計・ピア内訳
+    private 設定、download_dir/state_dir/completed_dir と、指定時は torrent の統計・ピア内訳
     (live_tcp/live_utp 等) と記録済みトラッカーを返す。トラッカー URL は認証情報と
     クエリ値を除去して返す。
   - `torrents.pause` / `torrents.resume` / `torrents.remove` — `{ id }`。
@@ -979,7 +1003,9 @@ v1.0.0 後の追加機能。§13・§19 のプラグイン分離、capability �
 - 再起動時は `state_dir` からセッションを復元する。`shutdown` で graceful に停止する。
   Session 初期化に失敗してもプラグインプロセスは落ちず、`doctor` と RPC エラーで報告する。
   `doctor` はディレクトリのレイアウト・書き込みプローブ・セッション・トランスポート
-  (listen_port、DHT、uTP、private 設定) を報告する。ディレクトリは自動作成しない。
+  (listen_port、DHT、uTP、private 設定) を報告する。`completed_dir` が設定されている場合は
+  存在と書き込み可否も報告する。ディレクトリは自動作成しない。完了ファイルの引き渡しは
+  セッション初期化後に定期的に確認し、torrent 削除時に処理済み記録をリセットする。
 - UI は magnet / .torrent URL / .torrent ファイルアップロード (10 MiB 上限、base64 送信)
   の追加、追加キューと失敗理由の表示・終了済み記録の削除、診断表示、一覧の定期更新、
   進捗・速度・ピア数表示、pause / resume / remove (削除は確認必須、ファイル削除は

@@ -46,6 +46,7 @@ pub struct TorrentConfig {
     pub enable_dht: bool,
     pub enable_utp: bool,
     pub allow_private_networks: bool,
+    pub completed_dir: Option<PathBuf>,
 }
 
 impl Default for TorrentConfig {
@@ -57,6 +58,7 @@ impl Default for TorrentConfig {
             enable_dht: true,
             enable_utp: true,
             allow_private_networks: false,
+            completed_dir: None,
         }
     }
 }
@@ -88,6 +90,22 @@ impl TorrentConfig {
                 download.display(),
                 state.display()
             ));
+        }
+        if let Some(completed) = &self.completed_dir {
+            let completed =
+                validate_existing_dir(completed).map_err(|e| format!("completed_dir: {e}"))?;
+            if completed.starts_with(&download)
+                || download.starts_with(&completed)
+                || completed.starts_with(&state)
+                || state.starts_with(&completed)
+            {
+                return Err(format!(
+                    "completed_dir ({}) must not overlap download_dir ({}) or state_dir ({})",
+                    completed.display(),
+                    download.display(),
+                    state.display()
+                ));
+            }
         }
         Ok(())
     }
@@ -154,6 +172,15 @@ impl TorrentConfig {
                     "description": "Allow fetching .torrent URLs from loopback/private networks (link-local stays blocked)",
                     "title_ja": "プライベートネットワークを許可",
                     "description_ja": "ループバック・プライベートネットワークから .torrent URL を取得することを許可（リンクローカルは拒否）"
+                },
+                "completed_dir": {
+                    "type": ["string", "null"],
+                    "format": "path",
+                    "default": null,
+                    "title": "Completed directory",
+                    "description": "Optional existing directory for completed torrent files. Completed files are handed off without deleting or modifying the source used for seeding; existing destination files are never overwritten. Leave empty to disable handoff. The directory is never created automatically.",
+                    "title_ja": "完了ファイルの引き渡し先",
+                    "description_ja": "完成した torrent ファイルを引き渡す既存の任意ディレクトリ。シード用の元ファイルは削除・変更せず、既存のファイルは上書きしません。空欄で引き渡しを無効化します。ディレクトリは自動作成されません。"
                 }
             }
         })
@@ -180,6 +207,7 @@ mod tests {
             enable_dht: false,
             enable_utp: true,
             allow_private_networks: true,
+            completed_dir: None,
         };
         (tmp, root, cfg)
     }
@@ -198,6 +226,11 @@ mod tests {
         assert_eq!(props["download_dir"]["format"], "path");
         assert_eq!(props["state_dir"]["format"], "path");
         assert_eq!(props["enable_utp"]["default"], true);
+        assert_eq!(props["completed_dir"]["default"], serde_json::Value::Null);
+        assert_eq!(
+            props["completed_dir"]["type"],
+            serde_json::json!(["string", "null"])
+        );
     }
 
     #[test]
@@ -250,6 +283,34 @@ mod tests {
                 "accepted {bad}"
             );
         }
+    }
+
+    #[test]
+    fn test_validate_completed_dir_existing_only_and_non_overlapping() {
+        let (tmp, root, mut cfg) = workspace();
+        let completed = tmp.path().join("completed");
+        fs::create_dir(&completed).unwrap();
+        cfg.completed_dir = Some(completed.clone());
+        assert!(cfg.validate_layout_in_root(&root).is_ok());
+        assert_eq!(cfg.completed_dir, Some(completed));
+
+        let missing = tmp.path().join("missing-completed");
+        cfg.completed_dir = Some(missing.clone());
+        assert!(cfg.validate_layout_in_root(&root).is_err());
+        assert!(!missing.exists());
+
+        cfg.completed_dir = Some(root.join("output").join("nested"));
+        fs::create_dir(&root.join("output").join("nested")).unwrap();
+        assert!(cfg.validate_layout_in_root(&root).is_err());
+
+        let real = tmp.path().join("real-completed");
+        fs::create_dir(&real).unwrap();
+        let link = tmp.path().join("link-completed");
+        symlink(&real, &link).unwrap();
+        cfg.completed_dir = Some(link);
+        assert!(cfg.validate_layout_in_root(&root).is_err());
+        cfg.completed_dir = Some(PathBuf::from("/etc"));
+        assert!(cfg.validate_layout_in_root(&root).is_err());
     }
 
     #[test]

@@ -167,7 +167,7 @@ test.describe('M5/M7: Video Plugin Full Lifecycle, Schema-Form Settings & Coexis
     const videoCard = page.locator('#plugin-card-mop-video');
     await expect(videoCard).toBeVisible({ timeout: 15000 });
     await expect(videoCard).toContainText('動画変換');
-    await expect(videoCard).toContainText('v1.2.4');
+    await expect(videoCard).toContainText('v1.2.5');
 
     await waitPluginRunning(page, 'mop.video');
     await expect(page.locator('#btn-enable-mop-video')).toHaveCount(0);
@@ -266,9 +266,16 @@ test.describe('M5/M7: Video Plugin Full Lifecycle, Schema-Form Settings & Coexis
     expect(fs.existsSync(watcherVideoPath)).toBe(true);
 
     const expectedAutoMp4 = path.join(videoOutputDir, 'auto_clip_02.mp4');
-    // Watcher has 2s debounce, then encodes to HEVC MP4
+    // Watcher waits for file stabilization, then encodes to HEVC MP4
     await expect.poll(() => fs.existsSync(expectedAutoMp4), { timeout: 30000 }).toBe(true);
     expect(fs.statSync(expectedAutoMp4).size).toBeGreaterThan(0);
+
+    // Watcher transcodes are visible as automatic jobs.
+    await page.goto('/jobs');
+    await page.locator('#job-trigger-filter').selectOption('automatic');
+    const autoVideoJob = page.locator('.job-card').filter({ hasText: 'video.convert' }).first();
+    await expect(autoVideoJob).toBeVisible({ timeout: 10000 });
+    await expect(autoVideoJob.locator('[data-test="job-trigger"]')).toContainText('自動');
   });
 
   test('Coexistence: mop.manga and mop.video simultaneously watch the same directory without conflict', async ({ page }) => {

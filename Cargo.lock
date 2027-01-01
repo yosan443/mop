@@ -2599,7 +2599,7 @@ dependencies = [
 
 [[package]]
 name = "mop-auth"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "argon2",
  "async-trait",
@@ -2625,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "mop-cli"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "axum",
  "chrono",
@@ -2655,7 +2655,7 @@ dependencies = [
 
 [[package]]
 name = "mop-core"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "chrono",
  "serde",
@@ -2669,7 +2669,7 @@ dependencies = [
 
 [[package]]
 name = "mop-db"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "chrono",
  "mop-core",
@@ -2689,7 +2689,7 @@ dependencies = [
 
 [[package]]
 name = "mop-http"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "async-trait",
  "axum",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "mop-jobs"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "chrono",
  "mop-core",
@@ -2735,6 +2735,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
@@ -2743,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "mop-plugin"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "chrono",
  "libc",
@@ -2759,12 +2760,13 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "ulid",
  "zbus",
 ]
 
 [[package]]
 name = "mop-plugin-common"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "libarchive2",
  "serde",
@@ -2777,7 +2779,7 @@ dependencies = [
 
 [[package]]
 name = "mop-plugin-download"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "axum",
  "chrono",
@@ -2797,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "mop-plugin-hello"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "chrono",
  "mop-plugin-sdk",
@@ -2811,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "mop-plugin-helper"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "mop-core",
  "mop-plugin-sdk",
@@ -2828,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "mop-plugin-manga"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2844,13 +2846,14 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "ulid",
  "walkdir",
  "zip",
 ]
 
 [[package]]
 name = "mop-plugin-sdk"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2865,7 +2868,7 @@ dependencies = [
 
 [[package]]
 name = "mop-plugin-torrent"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2887,7 +2890,7 @@ dependencies = [
 
 [[package]]
 name = "mop-plugin-video"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2901,13 +2904,14 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "ulid",
  "walkdir",
  "zip",
 ]
 
 [[package]]
 name = "mop-watch"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "async-trait",
  "bollard",

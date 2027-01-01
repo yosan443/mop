@@ -23,11 +23,36 @@ impl JobStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobTrigger {
+    Manual,
+    Automatic,
+}
+
+impl JobTrigger {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            JobTrigger::Manual => "manual",
+            JobTrigger::Automatic => "automatic",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "manual" => Some(JobTrigger::Manual),
+            "automatic" => Some(JobTrigger::Automatic),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
     pub kind: String,
     pub plugin_id: Option<String>,
+    pub trigger: JobTrigger,
     pub status: JobStatus,
     pub params_json: String,
     pub created_by: String,

@@ -1,6 +1,6 @@
 use crate::handlers::auth::AppState;
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::sse::{Event, KeepAlive, Sse},
     Json,
@@ -8,11 +8,11 @@ use axum::{
 use futures_util::StreamExt;
 use mop_auth::{RequireAdmin, RequireAuth, RequireOperator};
 use mop_core::error::{AppError, ErrorResponse};
-use mop_core::models::{AuditResult, Job, JobEvent, JobStatus};
-use mop_jobs::{AuditLogger, AuditParams, DeleteJobOutcome};
+use mop_core::models::{AuditResult, Job, JobEvent, JobStatus, JobTrigger};
+use mop_jobs::{AuditLogger, AuditParams, DeleteJobOutcome, JobSort, SortOrder};
 use mop_plugin::rpc::UnixRpcClient;
 use mop_plugin_sdk::{RpcError, RpcRequest};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
 
@@ -22,16 +22,66 @@ pub struct JobDetailResponse {
     pub events: Vec<JobEvent>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct ListJobsQuery {
+    pub trigger: Option<String>,
+    pub sort: Option<String>,
+    pub order: Option<String>,
+}
+
+struct ParsedListJobsQuery {
+    trigger: Option<JobTrigger>,
+    sort: JobSort,
+    order: SortOrder,
+}
+
+fn parse_list_jobs_query(query: ListJobsQuery) -> Result<ParsedListJobsQuery, AppError> {
+    let trigger = match query.trigger.as_deref() {
+        None => None,
+        Some("manual") => Some(JobTrigger::Manual),
+        Some("automatic") => Some(JobTrigger::Automatic),
+        Some(other) => {
+            return Err(AppError::Validation(format!(
+                "Invalid trigger '{other}': expected manual or automatic"
+            )))
+        }
+    };
+    let sort = match query.sort.as_deref() {
+        None | Some("created_at") => JobSort::CreatedAt,
+        Some("trigger") => JobSort::Trigger,
+        Some(other) => {
+            return Err(AppError::Validation(format!(
+                "Invalid sort '{other}': expected created_at or trigger"
+            )))
+        }
+    };
+    let order = match query.order.as_deref() {
+        None | Some("desc") => SortOrder::Desc,
+        Some("asc") => SortOrder::Asc,
+        Some(other) => {
+            return Err(AppError::Validation(format!(
+                "Invalid order '{other}': expected asc or desc"
+            )))
+        }
+    };
+    Ok(ParsedListJobsQuery {
+        trigger,
+        sort,
+        order,
+    })
+}
+
 pub async fn list_jobs(
     State(state): State<AppState>,
     RequireAuth(_user): RequireAuth,
+    Query(query): Query<ListJobsQuery>,
 ) -> Result<Json<Vec<Job>>, (StatusCode, Json<ErrorResponse>)> {
-    let jobs = state.job_service.list().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse::from(e)),
-        )
-    })?;
+    let parsed = parse_list_jobs_query(query).map_err(job_error_response)?;
+    let jobs = state
+        .job_service
+        .list_filtered(parsed.trigger, parsed.sort, parsed.order)
+        .await
+        .map_err(job_error_response)?;
     Ok(Json(jobs))
 }
 
@@ -455,6 +505,57 @@ pub async fn cancel_job(
                     "Failed to request cancellation from plugin '{plugin_id}': {e}"
                 )))),
             ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_query_defaults_and_valid_values() {
+        let parsed = parse_list_jobs_query(ListJobsQuery::default()).unwrap();
+        assert!(parsed.trigger.is_none());
+        assert_eq!(parsed.sort, JobSort::CreatedAt);
+        assert_eq!(parsed.order, SortOrder::Desc);
+
+        let parsed = parse_list_jobs_query(ListJobsQuery {
+            trigger: Some("automatic".into()),
+            sort: Some("trigger".into()),
+            order: Some("asc".into()),
+        })
+        .unwrap();
+        assert_eq!(parsed.trigger, Some(JobTrigger::Automatic));
+        assert_eq!(parsed.sort, JobSort::Trigger);
+        assert_eq!(parsed.order, SortOrder::Asc);
+    }
+
+    #[test]
+    fn list_query_rejects_unknown_values() {
+        for query in [
+            ListJobsQuery {
+                trigger: Some("all".into()),
+                ..Default::default()
+            },
+            ListJobsQuery {
+                trigger: Some("".into()),
+                ..Default::default()
+            },
+            ListJobsQuery {
+                sort: Some("source".into()),
+                ..Default::default()
+            },
+            ListJobsQuery {
+                sort: Some("created_at; DROP TABLE jobs".into()),
+                ..Default::default()
+            },
+            ListJobsQuery {
+                order: Some("sideways".into()),
+                ..Default::default()
+            },
+        ] {
+            assert!(parse_list_jobs_query(query).is_err());
         }
     }
 }

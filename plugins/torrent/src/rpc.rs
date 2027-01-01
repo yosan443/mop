@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ use url::Url;
 use crate::config::{managed_root, TorrentConfig};
 use crate::doctor;
 use crate::fetch;
+use crate::handoff::{self, HandoffTracker};
 use crate::manager::{self, AddSource, TorrentError, MAX_TORRENT_FILE_BYTES};
 
 const MAX_PENDING_ADDITIONS: usize = 10;
@@ -42,6 +44,8 @@ pub struct PluginState {
     pub session: Arc<AsyncMutex<Option<Arc<Session>>>>,
     pub init_error: Arc<Mutex<Option<String>>>,
     pub additions: Arc<Mutex<Vec<AddRecord>>>,
+    pub handoffs: HandoffTracker,
+    pub handoff_monitor_started: Arc<AtomicBool>,
     pub runtime: Arc<RuntimeStatus>,
 }
 
@@ -58,6 +62,8 @@ impl PluginState {
             session: Arc::new(AsyncMutex::new(None)),
             init_error: Arc::new(Mutex::new(None)),
             additions: Arc::new(Mutex::new(Vec::new())),
+            handoffs: HandoffTracker::default(),
+            handoff_monitor_started: Arc::new(AtomicBool::new(false)),
             runtime: Arc::new(RuntimeStatus::new()),
         }
     }
@@ -139,7 +145,9 @@ async fn ensure_session(
     match manager::create_session(&cfg, &state.allowed_root).await {
         Ok(session) => {
             *guard = Some(session.clone());
+            drop(guard);
             *state.init_error.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            ensure_handoff_monitor(state);
             Ok((session, cfg))
         }
         Err(e) => {
@@ -147,6 +155,39 @@ async fn ensure_session(
             Err(e)
         }
     }
+}
+
+fn ensure_handoff_monitor(state: &PluginState) {
+    if state.handoff_monitor_started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let config = Arc::downgrade(&state.config);
+    let session = Arc::downgrade(&state.session);
+    let handoffs = state.handoffs.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let Some(config) = config.upgrade() else {
+                break;
+            };
+            let Some(session) = session.upgrade() else {
+                break;
+            };
+            let cfg = config.read().await.clone();
+            if cfg.completed_dir.is_none() {
+                continue;
+            }
+            let active = session.lock().await.clone();
+            let Some(active) = active else {
+                continue;
+            };
+            let handoffs = handoffs.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                handoff::handoff_completed_torrents(&active, &cfg, &handoffs);
+            })
+            .await;
+        }
+    });
 }
 
 async fn handle_initialize(req: RpcRequest, state: &PluginState) -> RpcResponse {
@@ -559,6 +600,7 @@ async fn handle_torrents_diagnostics(req: RpcRequest, state: &PluginState) -> Rp
         "allow_private_networks": cfg.allow_private_networks,
         "download_dir": cfg.download_dir.to_string_lossy(),
         "state_dir": cfg.state_dir.to_string_lossy(),
+        "completed_dir": cfg.completed_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
     });
 
     if params.get("id").is_some() {
@@ -615,6 +657,10 @@ async fn handle_torrents_action(
         Ok(v) => v,
         Err(e) => return RpcResponse::error(req.id, to_rpc_error(e)),
     };
+    let removed_info_hash = (matches!(action, TorrentAction::Remove))
+        .then(|| session.get(id))
+        .flatten()
+        .map(|handle| handle.shared().info_hash.as_string());
     let result = match action {
         TorrentAction::Pause => manager::pause_torrent(&session, id).await,
         TorrentAction::Resume => manager::resume_torrent(&session, id).await,
@@ -629,6 +675,9 @@ async fn handle_torrents_action(
     match result {
         Ok(()) => {
             if matches!(action, TorrentAction::Remove) {
+                if let Some(hash) = removed_info_hash {
+                    state.handoffs.reset_torrent(&hash);
+                }
                 state.runtime.record_event();
             }
             RpcResponse::success(req.id, serde_json::json!({ "status": "ok" }))

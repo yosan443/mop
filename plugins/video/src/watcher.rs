@@ -1,18 +1,20 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use mop_plugin_common::watch_stability::{
+    note_candidate, remove_candidate, take_ready_candidates, PendingMap,
+};
 use mop_plugin_sdk::RuntimeStatus;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::config::VideoConfig;
-use crate::worker::WorkerPool;
 
-const DEBOUNCE_DURATION: Duration = Duration::from_secs(2);
 const TICK_INTERVAL: Duration = Duration::from_millis(500);
+
+pub type CandidateCallback = Arc<dyn Fn(PathBuf) + Send + Sync + 'static>;
 
 pub struct ResidentWatcher {
     _watcher: RecommendedWatcher,
@@ -21,8 +23,8 @@ pub struct ResidentWatcher {
 impl ResidentWatcher {
     pub fn start(
         cfg: Arc<VideoConfig>,
-        pool: Arc<WorkerPool>,
         runtime: Arc<RuntimeStatus>,
+        on_ready: CandidateCallback,
     ) -> Result<Self, notify::Error> {
         let (tx, mut rx) = mpsc::unbounded_channel::<notify::Result<Event>>();
 
@@ -35,15 +37,14 @@ impl ResidentWatcher {
 
         register_watches(&mut watcher, &cfg.watch_dirs, &runtime);
 
+        let mut pending = PendingMap::new();
         if cfg.scan_on_start {
-            scan_existing(&cfg, &pool);
+            scan_existing(&cfg, &mut pending, Instant::now());
         }
 
         let cfg_clone = Arc::clone(&cfg);
-        let pool_clone = Arc::clone(&pool);
         let runtime_clone = Arc::clone(&runtime);
         tokio::spawn(async move {
-            let mut pending: HashMap<PathBuf, Instant> = HashMap::new();
             let mut ticker = tokio::time::interval(TICK_INTERVAL);
 
             loop {
@@ -60,19 +61,14 @@ impl ResidentWatcher {
                         }
                     }
                     _ = ticker.tick() => {
-                        let now = Instant::now();
-                        let ready: Vec<PathBuf> = pending
-                            .iter()
-                            .filter(|(_, seen)| now.duration_since(**seen) >= DEBOUNCE_DURATION)
-                            .map(|(p, _)| p.clone())
-                            .collect();
-
+                        let ready = take_ready_candidates(
+                            &mut pending,
+                            Instant::now(),
+                            |path| is_candidate_file(path, &cfg_clone),
+                        );
                         for path in ready {
-                            pending.remove(&path);
-                            if path.exists() && is_candidate_file(&path, &cfg_clone) {
-                                debug!("video watcher debounce ready, submitting: {}", path.display());
-                                pool_clone.submit(path);
-                            }
+                            debug!("video watcher stability confirmed, enqueueing: {}", path.display());
+                            on_ready(path);
                         }
                     }
                 }
@@ -107,26 +103,38 @@ fn register_watches(watcher: &mut RecommendedWatcher, dirs: &[PathBuf], runtime:
     runtime.set_watch_state(registered, error);
 }
 
-/// Apply a notify event to the debounce map. `last_event_at` is only recorded
-/// once an actual input candidate is observed.
+/// Apply a notify event to the stabilization map. Create/modify/close-write
+/// notifications start or reset the three-check window; remove drops state.
 fn handle_event(
     event: &Event,
     cfg: &VideoConfig,
     runtime: &RuntimeStatus,
-    pending: &mut HashMap<PathBuf, Instant>,
+    pending: &mut PendingMap,
     now: Instant,
 ) {
+    if matches!(event.kind, notify::EventKind::Remove(_)) {
+        for path in &event.paths {
+            remove_candidate(pending, path);
+        }
+        return;
+    }
+    let close_write = matches!(
+        event.kind,
+        notify::EventKind::Access(notify::event::AccessKind::Close(
+            notify::event::AccessMode::Write
+        ))
+    );
     if !matches!(
         event.kind,
         notify::EventKind::Create(_) | notify::EventKind::Modify(_)
-    ) {
+    ) && !close_write
+    {
         return;
     }
     let mut observed = false;
     for path in &event.paths {
-        if is_candidate_file(path, cfg) {
+        if is_candidate_file(path, cfg) && note_candidate(pending, path, now) {
             observed = true;
-            pending.insert(path.clone(), now);
         }
     }
     if observed {
@@ -134,7 +142,9 @@ fn handle_event(
     }
 }
 
-pub fn scan_existing(cfg: &VideoConfig, pool: &WorkerPool) {
+/// Seed initial stabilization state for existing candidates. Nothing is
+/// submitted until it passes the same three spaced checks as live events.
+pub fn scan_existing(cfg: &VideoConfig, pending: &mut PendingMap, now: Instant) {
     info!("scanning existing files in watch_dirs (scan_on_start=true)");
     for dir in &cfg.watch_dirs {
         if !dir.exists() {
@@ -146,26 +156,30 @@ pub fn scan_existing(cfg: &VideoConfig, pool: &WorkerPool) {
             .filter_map(|e| e.ok())
         {
             let path = entry.path();
-            if is_candidate_file(path, cfg) {
-                info!("scan_on_start found video candidate: {}", path.display());
-                pool.submit(path.to_path_buf());
+            if is_candidate_file(path, cfg) && note_candidate(pending, path, now) {
+                info!(
+                    "scan_on_start found candidate awaiting stability: {}",
+                    path.display()
+                );
             }
         }
     }
 }
 
 fn is_candidate_file(path: &Path, cfg: &VideoConfig) -> bool {
-    if !path.is_file() {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !metadata.file_type().is_file() || metadata.len() == 0 {
         return false;
     }
     let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
         return false;
     };
-    if file_name.starts_with('.')
-        || file_name.ends_with(".tmp")
-        || file_name.ends_with(".part")
-        || file_name.ends_with(".crdownload")
-    {
+    if mop_plugin_common::watch_stability::is_temporary_filename(file_name) {
+        return false;
+    }
+    if !mop_plugin_common::classify::is_video_ext(path.extension().and_then(|e| e.to_str())) {
         return false;
     }
     if path.starts_with(&cfg.video_dir) || path.starts_with(&cfg.work_dir) {
@@ -179,6 +193,7 @@ mod tests {
     use super::*;
     use notify::event::{CreateKind, EventAttributes};
     use notify::EventKind;
+    use std::collections::HashMap;
 
     fn cfg_with(temp: &Path) -> VideoConfig {
         VideoConfig {
@@ -250,7 +265,7 @@ mod tests {
         let runtime = RuntimeStatus::new();
         let temp = tempfile::tempdir().unwrap();
         let cfg = cfg_with(temp.path());
-        let mut pending = HashMap::new();
+        let mut pending: PendingMap = HashMap::new();
 
         assert!(runtime.snapshot().last_event_at.is_none());
 
@@ -282,7 +297,7 @@ mod tests {
         std::fs::create_dir_all(&cfg.watch_dirs[0]).unwrap();
         let candidate = cfg.watch_dirs[0].join("clip.mp4");
         std::fs::write(&candidate, b"video").unwrap();
-        let mut pending = HashMap::new();
+        let mut pending: PendingMap = HashMap::new();
 
         assert!(runtime.snapshot().last_event_at.is_none());
         let ev = Event {
@@ -308,5 +323,37 @@ mod tests {
         };
         handle_event(&ev, &cfg, &runtime, &mut pending, Instant::now());
         assert!(!pending.contains_key(&cfg.video_dir.join("clip.mp4")));
+    }
+
+    #[test]
+    fn scan_on_start_requires_stability_before_ready() {
+        let runtime = RuntimeStatus::new();
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = cfg_with(temp.path());
+        std::fs::create_dir_all(&cfg.watch_dirs[0]).unwrap();
+        let candidate = cfg.watch_dirs[0].join("clip.mp4");
+        std::fs::write(&candidate, b"ready-content").unwrap();
+        let now = Instant::now();
+        let mut pending = PendingMap::new();
+        scan_existing(&cfg, &mut pending, now);
+        assert!(pending.contains_key(&candidate));
+        assert!(
+            take_ready_candidates(&mut pending, now, |p| is_candidate_file(p, &cfg)).is_empty()
+        );
+        let _ = runtime;
+    }
+
+    #[test]
+    fn temporary_and_partial_empty_files_are_ignored() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = cfg_with(temp.path());
+        std::fs::create_dir_all(&cfg.watch_dirs[0]).unwrap();
+        let empty = cfg.watch_dirs[0].join("empty_clip.mp4");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!is_candidate_file(&empty, &cfg));
+        let temp_name = "clip.mp4.!qB";
+        let partial = cfg.watch_dirs[0].join(temp_name);
+        std::fs::write(&partial, b"partial").unwrap();
+        assert!(!is_candidate_file(&partial, &cfg));
     }
 }

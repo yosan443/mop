@@ -21,6 +21,7 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), AppError> {
             2,
             include_str!("../migrations/0002_notification_outbox.sql"),
         ),
+        (3, include_str!("../migrations/0003_job_trigger.sql")),
     ];
 
     for (version, sql) in migrations {

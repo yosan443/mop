@@ -8,8 +8,6 @@ use mop_plugin_common::paths::lexiclean;
 use mop_plugin_sdk::RuntimeStatus;
 use tracing::debug;
 
-use crate::config::VideoConfig;
-use crate::dispatch;
 use crate::video::{VideoConvertOptions, VideoResult};
 
 type ProcessFn = dyn Fn(&PathBuf, &VideoConvertOptions) -> VideoResult + Send + Sync + 'static;
@@ -28,13 +26,6 @@ pub struct WorkerPool {
 }
 
 impl WorkerPool {
-    pub fn new(workers: usize, cfg: Arc<VideoConfig>, runtime: Arc<RuntimeStatus>) -> Self {
-        let process: Arc<ProcessFn> = Arc::new(move |job: &PathBuf, opts: &VideoConvertOptions| {
-            dispatch::process(job, &cfg, opts)
-        });
-        Self::spawn(workers, process, runtime)
-    }
-
     /// Start a pool with an explicit per-job function (tests inject a stub).
     fn spawn(workers: usize, process: Arc<ProcessFn>, runtime: Arc<RuntimeStatus>) -> Self {
         let (tx, rx) = mpsc::channel::<PathBuf>();

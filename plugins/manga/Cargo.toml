@@ -22,3 +22,4 @@ libvips = "2.3.0"
 walkdir = "2.5"
 zip = { version = "8.6.0", default-features = false }
 chrono = { workspace = true }
+ulid = { workspace = true }

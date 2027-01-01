@@ -11,6 +11,7 @@ export interface JobItem {
   id: string;
   kind: string;
   plugin_id?: string | null;
+  trigger?: 'manual' | 'automatic';
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled';
   params_json: string;
   created_by: string;
@@ -33,7 +34,12 @@ const authStore = useAuthStore();
 const isAdmin = computed(() => authStore.user?.role === 'admin');
 const isOperator = computed(() => authStore.user?.role === 'admin' || authStore.user?.role === 'operator');
 
+type TriggerFilter = 'all' | 'manual' | 'automatic';
+type SortMode = 'newest' | 'oldest' | 'source';
+
 const jobs = ref<JobItem[]>([]);
+const triggerFilter = ref<TriggerFilter>('all');
+const sortMode = ref<SortMode>('newest');
 const loading = ref(false);
 const deletingJobId = ref<string | null>(null);
 const clearingHistory = ref(false);
@@ -63,17 +69,57 @@ const counts = computed(() => {
   return result;
 });
 
+function jobTrigger(job: JobItem): 'manual' | 'automatic' {
+  return job.trigger === 'automatic' ? 'automatic' : 'manual';
+}
+
+function matchesTriggerFilter(job: JobItem) {
+  return triggerFilter.value === 'all' || jobTrigger(job) === triggerFilter.value;
+}
+
+function jobTime(job: JobItem) {
+  const time = Date.parse(job.created_at);
+  return Number.isNaN(time) ? 0 : time;
+}
+
+function sortJobs(list: JobItem[]) {
+  return [...list].sort((a, b) => {
+    if (sortMode.value === 'source') {
+      const bySource = jobTrigger(a).localeCompare(jobTrigger(b));
+      if (bySource !== 0) return bySource;
+      return jobTime(b) - jobTime(a) || b.id.localeCompare(a.id);
+    }
+    const byTime = jobTime(b) - jobTime(a);
+    if (byTime !== 0) return sortMode.value === 'oldest' ? -byTime : byTime;
+    return sortMode.value === 'oldest' ? a.id.localeCompare(b.id) : b.id.localeCompare(a.id);
+  });
+}
+
+function buildJobsUrl() {
+  const params = new URLSearchParams();
+  if (triggerFilter.value !== 'all') params.set('trigger', triggerFilter.value);
+  if (sortMode.value === 'oldest') {
+    params.set('sort', 'created_at');
+    params.set('order', 'asc');
+  } else if (sortMode.value === 'source') {
+    params.set('sort', 'trigger');
+    params.set('order', 'asc');
+  }
+  const query = params.toString();
+  return query ? `/api/v1/jobs?${query}` : '/api/v1/jobs';
+}
+
 async function fetchJobs() {
   loading.value = true;
   error.value = null;
   try {
-    const res = await fetch('/api/v1/jobs');
+    const res = await fetch(buildJobsUrl());
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw apiError(res.status, data, `ジョブ一覧の取得に失敗しました (${res.status})`, `Failed to load jobs (${res.status})`);
     }
     const loaded: JobItem[] = await res.json();
-    jobs.value = loaded;
+    jobs.value = sortJobs(loaded.filter(matchesTriggerFilter));
     for (const job of loaded) {
       if (isTerminal(job)) delete cancelRequestedIds.value[job.id];
     }
@@ -114,9 +160,14 @@ function initSse() {
     eventSource.onmessage = (event) => {
       try {
         const updatedJob: JobItem = JSON.parse(event.data);
-        const idx = jobs.value.findIndex((j) => j.id === updatedJob.id);
-        if (idx !== -1) jobs.value[idx] = updatedJob;
-        else jobs.value.unshift(updatedJob);
+        if (matchesTriggerFilter(updatedJob)) {
+          const idx = jobs.value.findIndex((j) => j.id === updatedJob.id);
+          if (idx !== -1) jobs.value[idx] = updatedJob;
+          else jobs.value.unshift(updatedJob);
+          jobs.value = sortJobs(jobs.value).slice(0, 100);
+        } else {
+          jobs.value = jobs.value.filter((j) => j.id !== updatedJob.id);
+        }
         if (isTerminal(updatedJob)) delete cancelRequestedIds.value[updatedJob.id];
 
         if (selectedJobId.value === updatedJob.id) {
@@ -182,6 +233,17 @@ function isTerminal(job: JobItem) {
 
 const terminalCount = computed(() => jobs.value.filter(isTerminal).length);
 
+const emptyMessage = computed(() => {
+  if (triggerFilter.value === 'manual') return tr('手動実行のジョブはありません');
+  if (triggerFilter.value === 'automatic') return tr('自動実行のジョブはありません');
+  return tr('実行されたジョブはありません');
+});
+
+function reloadList() {
+  jobs.value = [];
+  void fetchJobs();
+}
+
 function canCancelJob(job: JobItem) {
   return isOperator.value && !isTerminal(job) && !!job.plugin_id;
 }
@@ -242,7 +304,7 @@ function requestDeleteJob(job: JobItem) {
 }
 
 function requestClearHistory() {
-  if (!isAdmin.value || terminalCount.value === 0) return;
+  if (!isAdmin.value) return;
   deleteModalError.value = null;
   confirmAction.value = { type: 'all', count: terminalCount.value };
 }
@@ -326,7 +388,7 @@ onUnmounted(() => {
           <button
             v-if="isAdmin"
             class="btn btn-secondary btn-sm"
-            :disabled="clearingHistory || terminalCount === 0"
+            :disabled="clearingHistory"
             id="btn-clear-job-history"
             @click="requestClearHistory"
           >
@@ -369,6 +431,25 @@ onUnmounted(() => {
         </div>
       </section>
 
+      <section class="jobs-toolbar" :aria-label="tr('ジョブの絞り込みと並び替え')">
+        <div class="filter-field">
+          <label for="job-trigger-filter">{{ tr('実行元') }}</label>
+          <select id="job-trigger-filter" v-model="triggerFilter" class="input" data-test="job-trigger-filter" @change="reloadList">
+            <option value="all">{{ tr('すべて') }}</option>
+            <option value="manual">{{ tr('手動') }}</option>
+            <option value="automatic">{{ tr('自動') }}</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="job-sort">{{ tr('並び順') }}</label>
+          <select id="job-sort" v-model="sortMode" class="input" data-test="job-sort" @change="reloadList">
+            <option value="newest">{{ tr('新しい順') }}</option>
+            <option value="oldest">{{ tr('古い順') }}</option>
+            <option value="source">{{ tr('実行元順') }}</option>
+          </select>
+        </div>
+      </section>
+
       <div v-if="loading && !jobs.length" class="state-box">
         <div class="spinner"></div>
         <p>{{ tr('ジョブを読み込み中...') }}</p>
@@ -376,7 +457,7 @@ onUnmounted(() => {
 
       <div v-else-if="!jobs.length" class="state-box" id="empty-jobs">
         <AppIcon name="file" :size="24" />
-        <p>{{ tr('実行されたジョブはありません') }}</p>
+        <p>{{ emptyMessage }}</p>
       </div>
 
       <div v-else class="jobs-list" id="jobs-list">
@@ -398,6 +479,11 @@ onUnmounted(() => {
             </span>
             <div class="job-main-info">
               <span class="job-kind">{{ job.kind }}</span>
+              <span
+                class="job-trigger"
+                :class="`job-trigger-${jobTrigger(job)}`"
+                data-test="job-trigger"
+              >{{ jobTrigger(job) === 'automatic' ? tr('自動') : tr('手動') }}</span>
               <span v-if="job.plugin_id" class="job-plugin-tag">{{ job.plugin_id }}</span>
               <span class="job-id">#{{ job.id }}</span>
             </div>
@@ -619,6 +705,40 @@ onUnmounted(() => {
 
 .summary-item.has-failures .summary-value {
   color: var(--mop-danger);
+}
+
+.jobs-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 148px;
+}
+
+.filter-field label {
+  font-size: 11.5px;
+  color: var(--mop-text-muted);
+}
+
+.job-trigger {
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-sm);
+  padding: 1px 6px;
+  font-size: 11px;
+  color: var(--mop-text-muted);
+  background: var(--mop-surface-raised);
+}
+
+.job-trigger-automatic {
+  border-color: var(--mop-info);
+  color: var(--mop-info);
+  background: var(--mop-info-soft, var(--mop-surface-raised));
 }
 
 .state-box {

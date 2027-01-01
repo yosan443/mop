@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use mop_plugin_common::archive::ExtractLimits;
-pub use mop_plugin_common::paths::{lexiclean, normalize};
+pub use mop_plugin_common::paths::normalize;
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_WATCH_DIR: &str = "/var/lib/mop/manga/incoming";

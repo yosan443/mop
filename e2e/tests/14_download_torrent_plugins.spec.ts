@@ -105,6 +105,7 @@ test.describe('URL Downloader and Torrent Plugins', () => {
     await expect(page.locator('#settings-field-state_dir')).toBeVisible();
     await expect(page.locator('#settings-field-listen_port')).toBeVisible();
     await expect(page.locator('#settings-field-enable_dht')).toBeVisible();
+    await expect(page.locator('#settings-field-completed_dir')).toBeVisible();
     await expect(page.locator('#settings-json-input')).toHaveCount(0);
     await closeModal(page);
 

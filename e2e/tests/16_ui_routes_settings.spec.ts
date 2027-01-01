@@ -147,6 +147,15 @@ test.describe('Spec-aligned UI routes, host settings, backup and RBAC', () => {
     await expect(jobCard.locator('[data-test="job-status"]')).toContainText('SUCCEEDED', {
       timeout: 25000,
     });
+    await expect(jobCard.locator('[data-test="job-trigger"]')).toContainText('手動');
+
+    // Trigger filter hides manual jobs when only automatic jobs are requested.
+    await page.locator('#job-trigger-filter').selectOption('automatic');
+    await expect(jobCard).toHaveCount(0);
+    await page.locator('#job-trigger-filter').selectOption('manual');
+    await expect(jobCard).toBeVisible({ timeout: 10000 });
+    await page.locator('#job-trigger-filter').selectOption('all');
+    await expect(jobCard).toBeVisible({ timeout: 10000 });
 
     const deleteBtn = jobCard.locator('.job-delete-btn');
     await expect(deleteBtn).toBeVisible();

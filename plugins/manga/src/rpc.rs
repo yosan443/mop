@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use chrono::Utc;
 use mop_plugin_sdk::{
-    DescribeResult, InitializeParams, JobFinishedParams, JobLogParams, JobProgressParams,
-    PluginJobInfo, RpcError, RpcNotification, RpcRequest, RpcResponse, RuntimeStatus,
+    DescribeResult, InitializeParams, JobAutoStartParams, JobFinishedParams, JobLogParams,
+    JobProgressParams, PluginJobInfo, RpcError, RpcNotification, RpcRequest, RpcResponse,
+    RuntimeStatus,
 };
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
@@ -19,14 +20,12 @@ use crate::convert::{self, ConvertOptions, ConvertResult};
 use crate::doctor;
 use crate::inspect;
 use crate::watcher::ResidentWatcher;
-use crate::worker::WorkerPool;
 
 #[derive(Clone)]
 pub struct PluginState {
     pub plugin_id: String,
     pub host_socket: PathBuf,
     pub config: Arc<RwLock<MangaConfig>>,
-    pub worker_pool: Arc<RwLock<Option<Arc<WorkerPool>>>>,
     pub watcher: Arc<Mutex<Option<ResidentWatcher>>>,
     pub cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     pub runtime: Arc<RuntimeStatus>,
@@ -38,7 +37,6 @@ impl PluginState {
             plugin_id,
             host_socket,
             config: Arc::new(RwLock::new(MangaConfig::default())),
-            worker_pool: Arc::new(RwLock::new(None)),
             watcher: Arc::new(Mutex::new(None)),
             cancels: Arc::new(Mutex::new(HashMap::new())),
             runtime: Arc::new(RuntimeStatus::new()),
@@ -112,21 +110,14 @@ async fn handle_initialize(req: RpcRequest, state: &PluginState) -> RpcResponse 
         *cfg_guard = (*cfg_arc).clone();
     }
 
-    let pool = Arc::new(WorkerPool::new(
-        cfg_arc.workers,
-        Arc::clone(&cfg_arc),
-        Arc::clone(&state.runtime),
-    ));
-    {
-        let mut pool_guard = state.worker_pool.write().await;
-        *pool_guard = Some(Arc::clone(&pool));
-    }
-
-    match ResidentWatcher::start(
-        Arc::clone(&cfg_arc),
-        Arc::clone(&pool),
-        Arc::clone(&state.runtime),
-    ) {
+    let auto_state = state.clone();
+    let submit: crate::watcher::CandidateCallback = Arc::new(move |path| {
+        let state_for_job = auto_state.clone();
+        tokio::spawn(async move {
+            spawn_auto_convert_job(state_for_job, path).await;
+        });
+    });
+    match ResidentWatcher::start(Arc::clone(&cfg_arc), Arc::clone(&state.runtime), submit) {
         Ok(w) => {
             let mut watcher_guard = state.watcher.lock().unwrap();
             *watcher_guard = Some(w);
@@ -332,12 +323,36 @@ fn handle_job_cancel(req: RpcRequest, state: &PluginState) -> RpcResponse {
     }
 }
 
+async fn spawn_auto_convert_job(state: PluginState, input: PathBuf) {
+    let job_id = ulid::Ulid::new().to_string();
+    let kind = "manga.convert";
+    let params = serde_json::json!({
+        "input": input.to_string_lossy(),
+    });
+    let cancel_token = Arc::new(AtomicBool::new(false));
+    {
+        let mut cancels = state.cancels.lock().unwrap();
+        cancels.insert(job_id.clone(), Arc::clone(&cancel_token));
+    }
+    let source = format!("Detected by manga watcher: {}", input.display());
+    if !send_auto_start(&state.host_socket, &job_id, kind, params.clone(), &source).await {
+        state.cancels.lock().unwrap().remove(&job_id);
+        return;
+    }
+    let clone = state.clone();
+    let id = job_id.clone();
+    if run_convert_job(state, job_id, params, cancel_token).await {
+        clone.runtime.record_success();
+    }
+    clone.cancels.lock().unwrap().remove(&id);
+}
+
 async fn run_convert_job(
     state: PluginState,
     job_id: String,
     params: serde_json::Value,
     cancel_token: Arc<AtomicBool>,
-) {
+) -> bool {
     let host_socket = state.host_socket.clone();
     let input_path = params
         .get("input")
@@ -359,7 +374,7 @@ async fn run_convert_job(
             Some("Missing 'input' parameter".to_string()),
         )
         .await;
-        return;
+        return false;
     };
 
     let password = params
@@ -428,6 +443,7 @@ async fn run_convert_job(
     }
 
     let _ = send_finished(&host_socket, &job_id, status, err).await;
+    res.status == "success" && res.pages.is_some()
 }
 
 async fn run_batch_job(
@@ -677,6 +693,52 @@ fn format_convert_log(res: &ConvertResult, input: &str) -> String {
         parts.push(format!("error=\"{err}\""));
     }
     parts.join(" ")
+}
+
+async fn send_auto_start(
+    host_socket: &Path,
+    job_id: &str,
+    kind: &str,
+    params: serde_json::Value,
+    source: &str,
+) -> bool {
+    let notif = RpcNotification::new(
+        "job.auto_start",
+        Some(
+            serde_json::to_value(JobAutoStartParams {
+                job_id: job_id.to_string(),
+                kind: kind.to_string(),
+                params,
+                source: Some(source.to_string()),
+            })
+            .unwrap(),
+        ),
+    );
+    let connect = UnixStream::connect(host_socket);
+    let Ok(Ok(mut stream)) = tokio::time::timeout(Duration::from_secs(5), connect).await else {
+        warn!("automatic job start failed: cannot connect to host notification socket");
+        return false;
+    };
+    let bytes = match serde_json::to_vec(&notif) {
+        Ok(b) => b,
+        Err(_) => return false,
+    };
+    if stream.write_all(&bytes).await.is_err() || stream.write_all(b"\n").await.is_err() {
+        return false;
+    }
+    if stream.flush().await.is_err() {
+        return false;
+    }
+    let mut reader = tokio::io::BufReader::new(stream);
+    let mut line = String::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await;
+    match read {
+        Ok(Ok(n)) if n > 0 => serde_json::from_str::<serde_json::Value>(&line)
+            .ok()
+            .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
+            .unwrap_or(false),
+        _ => false,
+    }
 }
 
 async fn send_progress(

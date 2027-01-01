@@ -26,10 +26,14 @@ pub fn doctor(
         }),
     }
 
-    for (name, dir) in [
+    let mut directories = vec![
         ("download_dir", &cfg.download_dir),
         ("state_dir", &cfg.state_dir),
-    ] {
+    ];
+    if let Some(completed_dir) = &cfg.completed_dir {
+        directories.push(("completed_dir", completed_dir));
+    }
+    for (name, dir) in directories {
         match verify_dir_writable(dir) {
             Ok(()) => checks.push(DoctorCheck {
                 name: format!("{name}_writable"),
@@ -96,6 +100,7 @@ mod tests {
             enable_dht: false,
             enable_utp: true,
             allow_private_networks: true,
+            completed_dir: None,
         };
         let res = doctor(&cfg, &root, true, None);
         for name in [

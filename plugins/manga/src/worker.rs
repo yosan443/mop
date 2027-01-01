@@ -7,9 +7,7 @@ use std::thread::{self, JoinHandle};
 use mop_plugin_sdk::RuntimeStatus;
 use tracing::debug;
 
-use crate::config::MangaConfig;
 use crate::convert::{ConvertOptions, ConvertResult};
-use crate::dispatch;
 
 type ProcessFn = dyn Fn(&PathBuf, &ConvertOptions) -> ConvertResult + Send + Sync + 'static;
 
@@ -31,13 +29,6 @@ pub struct WorkerPool {
 }
 
 impl WorkerPool {
-    pub fn new(workers: usize, cfg: Arc<MangaConfig>, runtime: Arc<RuntimeStatus>) -> Self {
-        let process: Arc<ProcessFn> = Arc::new(move |job: &PathBuf, opts: &ConvertOptions| {
-            dispatch::process(job, &cfg, opts)
-        });
-        Self::spawn(workers, process, runtime)
-    }
-
     /// Start a pool with an explicit per-job function (tests inject a stub).
     fn spawn(workers: usize, process: Arc<ProcessFn>, runtime: Arc<RuntimeStatus>) -> Self {
         let (tx, rx) = mpsc::channel::<PathBuf>();
@@ -105,7 +96,7 @@ fn worker_loop(
 }
 
 fn normalize_path(p: &PathBuf) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| crate::config::lexiclean(p))
+    std::fs::canonicalize(p).unwrap_or_else(|_| mop_plugin_common::paths::lexiclean(p))
 }
 
 #[cfg(test)]
@@ -197,7 +188,7 @@ mod tests {
     #[test]
     fn lexiclean_fallback_is_absolute_safe() {
         let p = Path::new("/nonexistent/../foo/cbz");
-        let n = crate::config::lexiclean(p);
+        let n = mop_plugin_common::paths::lexiclean(p);
         assert_eq!(n, PathBuf::from("/foo/cbz"));
     }
 }

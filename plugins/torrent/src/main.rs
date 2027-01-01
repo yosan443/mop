@@ -8,6 +8,7 @@ use tracing::{error, info, warn};
 mod config;
 mod doctor;
 mod fetch;
+mod handoff;
 mod manager;
 mod paths;
 mod rpc;

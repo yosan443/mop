@@ -1,12 +1,14 @@
 use mop_core::error::AppError;
 use mop_core::models::JobStatus;
 use mop_jobs::JobService;
-use mop_plugin_sdk::{JobFinishedParams, JobLogParams, JobProgressParams, RpcNotification};
+use mop_plugin_sdk::{
+    JobAutoStartParams, JobFinishedParams, JobLogParams, JobProgressParams, RpcNotification,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
@@ -62,6 +64,48 @@ impl HostNotificationHandler {
         );
 
         match notification.method.as_str() {
+            "job.auto_start" => {
+                let params_val = notification.params.ok_or_else(|| {
+                    AppError::Plugin("job.auto_start notification missing params".to_string())
+                })?;
+                let params: JobAutoStartParams = serde_json::from_value(params_val)
+                    .map_err(|e| AppError::Plugin(format!("Invalid job.auto_start params: {e}")))?;
+                if params.kind.trim().is_empty() || params.kind.len() > 128 {
+                    return Err(AppError::Validation(
+                        "job.auto_start kind is invalid".to_string(),
+                    ));
+                }
+                if params.source.as_deref().is_some_and(|s| s.len() > 512) {
+                    return Err(AppError::Validation(
+                        "job.auto_start source is too long".to_string(),
+                    ));
+                }
+                let params_json = serde_json::to_string(&params.params).map_err(|e| {
+                    AppError::Validation(format!("job.auto_start params are invalid: {e}"))
+                })?;
+                if params_json.len() > 64 * 1024 {
+                    return Err(AppError::Validation(
+                        "job.auto_start params are too large".to_string(),
+                    ));
+                }
+                let job = self
+                    .job_service
+                    .start_automatic_job(
+                        &params.job_id,
+                        sender_plugin_id,
+                        &params.kind,
+                        &params_json,
+                    )
+                    .await?;
+                let seq = self.event_seq.fetch_add(1, Ordering::SeqCst);
+                let message = params
+                    .source
+                    .unwrap_or_else(|| "Detected automatically by plugin watcher".to_string());
+                self.job_service
+                    .append_event(&job.id, seq, "info", &message, None)
+                    .await?;
+            }
+
             "job.progress" => {
                 let params_val = notification.params.ok_or_else(|| {
                     AppError::Plugin("job.progress notification missing params".to_string())
@@ -276,27 +320,37 @@ impl HostNotificationHandler {
                                 return;
                             };
 
-                            let mut lines = BufReader::new(stream).lines();
+                            let (reader, mut writer) = stream.into_split();
+                            let mut lines = BufReader::new(reader).lines();
                             while let Ok(Some(line)) = lines.next_line().await {
                                 if line.trim().is_empty() {
                                     continue;
                                 }
-                                match serde_json::from_str::<RpcNotification>(&line) {
+                                let ack = match serde_json::from_str::<RpcNotification>(&line) {
                                     Ok(notif) => {
                                         info!(
                                             "Received notification from {sender_plugin_id}: {}",
                                             notif.method
                                         );
-                                        if let Err(e) =
-                                            h.handle_notification(&sender_plugin_id, notif).await
+                                        match h.handle_notification(&sender_plugin_id, notif).await
                                         {
-                                            error!("Error handling notification from {sender_plugin_id}: {e}");
+                                            Ok(()) => serde_json::json!({ "ok": true }).to_string(),
+                                            Err(e) => {
+                                                error!("Error handling notification from {sender_plugin_id}: {e}");
+                                                serde_json::json!({ "ok": false, "error": e.to_string() }).to_string()
+                                            }
                                         }
                                     }
                                     Err(e) => {
                                         error!("Failed to parse notification JSON from {sender_plugin_id}: {e}; raw line: {line}");
+                                        serde_json::json!({ "ok": false, "error": format!("parse error: {e}") }).to_string()
                                     }
-                                }
+                                };
+                                // Clients that need delivery confirmation (automatic job
+                                // start) read this line. Fire-and-forget clients may close
+                                // the connection, so write errors are intentionally ignored.
+                                let _ = writer.write_all(format!("{ack}\n").as_bytes()).await;
+                                let _ = writer.flush().await;
                             }
                         });
                     }
@@ -315,6 +369,8 @@ impl HostNotificationHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
+    use mop_core::models::JobTrigger;
     use mop_db::{create_sqlite_pool, run_migrations};
     use sqlx::SqlitePool;
 
@@ -443,5 +499,93 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(outbox_count(&pool).await, 0);
+    }
+
+    async fn insert_plugin(pool: &SqlitePool, id: &str, kinds: &[&str]) {
+        let manifest = serde_json::json!({
+            "capabilities": { "jobs": kinds }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO plugins (id, name, version, enabled, state, manifest_json, installed_at)
+             VALUES (?, ?, '1.0.0', 1, 'enabled', ?, ?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(manifest)
+        .bind(Utc::now().to_rfc3339())
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn auto_start(job_id: &str, kind: &str) -> RpcNotification {
+        RpcNotification::new(
+            "job.auto_start",
+            Some(serde_json::json!({
+                "job_id": job_id,
+                "kind": kind,
+                "params": { "input": "/tmp/sample.cbz" },
+                "source": "Detected by watcher: /tmp/sample.cbz"
+            })),
+        )
+    }
+
+    #[tokio::test]
+    async fn automatic_start_is_owned_manifest_checked_and_lifecycle_works() {
+        let (handler, pool, _tmp) = setup(true).await;
+        insert_plugin(&pool, "mop.manga", &["manga.convert"]).await;
+        insert_plugin(&pool, "mop.video", &["video.convert"]).await;
+
+        let id = ulid::Ulid::new().to_string();
+        handler
+            .handle_notification("mop.manga", auto_start(&id, "manga.convert"))
+            .await
+            .unwrap();
+        let job = handler.job_service.get(&id).await.unwrap().unwrap();
+        assert_eq!(job.trigger, JobTrigger::Automatic);
+        assert_eq!(job.status, JobStatus::Running);
+        assert_eq!(job.created_by, "automatic");
+        let events = handler.job_service.get_events(&id).await.unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].message.contains("Detected by watcher"));
+
+        // Other plugin cannot start or finish a job owned by mop.manga.
+        let spoof_id = ulid::Ulid::new().to_string();
+        let err = handler
+            .handle_notification("mop.video", auto_start(&spoof_id, "manga.convert"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not allowed"));
+        assert!(handler.job_service.get(&spoof_id).await.unwrap().is_none());
+
+        // Duplicate ID and disallowed kind are rejected.
+        let err = handler
+            .handle_notification("mop.manga", auto_start(&id, "manga.convert"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("already exists"));
+        let err = handler
+            .handle_notification(
+                "mop.manga",
+                auto_start(&ulid::Ulid::new().to_string(), "manga.batch"),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not allowed"));
+        // Invalid ULID is rejected.
+        let err = handler
+            .handle_notification("mop.manga", auto_start("invalid", "manga.convert"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("ULID"));
+
+        handler
+            .handle_notification("mop.manga", finished(&id, "canceled", None))
+            .await
+            .unwrap();
+        let job = handler.job_service.get(&id).await.unwrap().unwrap();
+        assert_eq!(job.status, JobStatus::Canceled);
+        assert_eq!(outbox_count(&pool).await, 1);
     }
 }

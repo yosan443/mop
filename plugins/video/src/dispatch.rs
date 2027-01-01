@@ -12,6 +12,7 @@ use crate::video::{convert_one_cancellable, VideoConvertOptions, VideoResult};
 /// - Kind::Video -> transcode to video_dir
 /// - Kind::Manga -> skipped; NEVER deleted, NEVER moved
 /// - Kind::Unknown -> ignored; NEVER deleted, NEVER moved
+#[cfg(test)]
 pub fn process(input: &Path, cfg: &VideoConfig, opts: &VideoConvertOptions) -> VideoResult {
     process_cancellable(input, cfg, opts, &AtomicBool::new(false))
 }

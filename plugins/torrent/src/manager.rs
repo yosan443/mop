@@ -529,7 +529,7 @@ fn verify_torrent_files_removable(
     verify_relative_file_paths(&output_folder, &relative_files, allowed_root)
 }
 
-fn verify_contained_path(path: &Path, root_canon: &Path) -> Result<(), TorrentError> {
+pub(crate) fn verify_contained_path(path: &Path, root_canon: &Path) -> Result<(), TorrentError> {
     let normalized = lexiclean(path);
     if !normalized.starts_with(root_canon) {
         return Err(TorrentError::PathVerification(format!(
@@ -623,6 +623,7 @@ mod tests {
             enable_dht: false,
             enable_utp: true,
             allow_private_networks: true,
+            completed_dir: None,
         }
     }
 
@@ -749,6 +750,7 @@ mod tests {
             enable_dht: false,
             enable_utp: true,
             allow_private_networks: true,
+            completed_dir: None,
         };
         let session = create_session(&cfg, &root).await.unwrap();
         assert!(list_torrents(&session).is_empty());

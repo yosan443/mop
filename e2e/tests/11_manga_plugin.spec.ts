@@ -147,7 +147,7 @@ test.describe('M5/M7: Manga Plugin Full Lifecycle, Schema-Form Settings & Watche
     const mangaCard = page.locator('#plugin-card-mop-manga');
     await expect(mangaCard).toBeVisible({ timeout: 15000 });
     await expect(mangaCard).toContainText('漫画変換');
-    await expect(mangaCard).toContainText('v1.2.4');
+    await expect(mangaCard).toContainText('v1.2.5');
 
     await waitPluginRunning(page, 'mop.manga');
     await expect(page.locator('#btn-enable-mop-manga')).toHaveCount(0);
@@ -260,13 +260,20 @@ test.describe('M5/M7: Manga Plugin Full Lifecycle, Schema-Form Settings & Watche
     createSampleMangaArchive(watcherZipPath, 6);
     expect(fs.existsSync(watcherZipPath)).toBe(true);
 
-    // Watcher has a 2-second debounce, then processes to outputDir
+    // Watcher waits for file stabilization, then processes to outputDir
     await expect.poll(() => getCbzFiles(outputDir).length, { timeout: 25000 }).toBeGreaterThan(1);
     const updatedCbzFiles = getCbzFiles(outputDir);
     expect(updatedCbzFiles.length).toBeGreaterThanOrEqual(2);
     for (const f of updatedCbzFiles) {
       expect(fs.statSync(f).size).toBeGreaterThan(0);
     }
+
+    // Watcher conversions are visible as automatic jobs and can be filtered.
+    await page.goto('/jobs');
+    await page.locator('#job-trigger-filter').selectOption('automatic');
+    const autoMangaJob = page.locator('.job-card').filter({ hasText: 'manga.convert' }).first();
+    await expect(autoMangaJob).toBeVisible({ timeout: 10000 });
+    await expect(autoMangaJob.locator('[data-test="job-trigger"]')).toContainText('自動');
 
     // 8. Batch conversion via UI (target directory with 1 file -> UI batch submit -> SUCCEEDED)
     const batchIncomingDir = path.join(testBaseDir, 'batch_incoming');

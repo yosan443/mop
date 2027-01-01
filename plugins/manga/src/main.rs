@@ -11,6 +11,7 @@ mod cbz;
 mod comicinfo;
 mod config;
 mod convert;
+#[cfg(test)]
 mod dispatch;
 mod doctor;
 mod image;
@@ -21,6 +22,7 @@ mod publish;
 mod rpc;
 mod title;
 mod watcher;
+#[cfg(test)]
 mod worker;
 
 use mop_plugin_sdk::{RpcError, RpcRequest, RpcResponse};

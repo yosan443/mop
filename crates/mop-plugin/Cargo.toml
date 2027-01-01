@@ -22,4 +22,5 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = { workspace = true }
+ulid = { workspace = true }
 sqlx = { workspace = true }

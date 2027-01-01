@@ -51,12 +51,12 @@ async fn test_migrations_add_notification_outbox() {
         .expect("Pool creation failed");
     run_migrations(&pool).await.expect("Migration failed");
 
-    // Both migrations must be recorded.
+    // All three migrations must be recorded.
     let versions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM schema_migrations")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(versions, 2);
+    assert_eq!(versions, 3);
 
     let table: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox'",
@@ -69,6 +69,16 @@ async fn test_migrations_add_notification_outbox() {
         "notification_outbox table must exist after migrations"
     );
 
+    let trigger_column: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name = 'trigger'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        trigger_column, 1,
+        "jobs.trigger must exist after migrations"
+    );
+
     // Re-running migrations must be a no-op (idempotent version tracking).
     run_migrations(&pool)
         .await
@@ -77,5 +87,5 @@ async fn test_migrations_add_notification_outbox() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(versions, 2);
+    assert_eq!(versions, 3);
 }

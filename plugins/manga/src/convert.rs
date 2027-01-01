@@ -71,6 +71,7 @@ pub fn log_status(result: &ConvertResult, input: &Path) {
 }
 
 /// Convert a single archive to one or more WebP-based CBZs.
+#[cfg(test)]
 pub fn convert_one(input: &Path, cfg: &MangaConfig, opts: &ConvertOptions) -> ConvertResult {
     convert_one_cancellable(input, cfg, opts, &AtomicBool::new(false))
 }

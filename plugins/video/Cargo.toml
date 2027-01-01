@@ -19,6 +19,7 @@ anyhow = "1.0"
 notify = "8.2"
 walkdir = "2.5"
 chrono = { workspace = true }
+ulid = { workspace = true }
 
 [dev-dependencies]
 zip = { version = "8.6.0", default-features = false }
