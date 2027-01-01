@@ -6,7 +6,9 @@ export type SchemaKind = 'string' | 'boolean' | 'integer' | 'paths' | 'unsupport
 export interface SchemaProp {
   key: string;
   title: string;
+  titleJa?: string;
   description?: string;
+  descriptionJa?: string;
   kind: SchemaKind;
   rawType: string;
   default?: unknown;
@@ -19,6 +21,7 @@ export interface SchemaProp {
 
 export interface ParsedSchema {
   title?: string;
+  titleJa?: string;
   props: SchemaProp[];
   valid: boolean;
 }
@@ -129,8 +132,16 @@ export function parseSchema(raw: unknown): ParsedSchema {
         typeof rawProp['title'] === 'string' && rawProp['title'] !== ''
           ? (rawProp['title'] as string)
           : humanizeKey(key),
+      titleJa:
+        typeof rawProp['title_ja'] === 'string' && rawProp['title_ja'] !== ''
+          ? (rawProp['title_ja'] as string)
+          : undefined,
       description:
         typeof rawProp['description'] === 'string' ? (rawProp['description'] as string) : undefined,
+      descriptionJa:
+        typeof rawProp['description_ja'] === 'string'
+          ? (rawProp['description_ja'] as string)
+          : undefined,
       kind,
       rawType,
       default: hasDefault ? rawProp['default'] : undefined,
@@ -144,9 +155,31 @@ export function parseSchema(raw: unknown): ParsedSchema {
 
   return {
     title: typeof raw['title'] === 'string' ? (raw['title'] as string) : undefined,
+    titleJa: typeof raw['title_ja'] === 'string' ? (raw['title_ja'] as string) : undefined,
     props,
     valid: true,
   };
+}
+
+export function localizedSchemaTitle(
+  schema: ParsedSchema,
+  locale: 'ja' | 'en'
+): string | undefined {
+  return locale === 'ja' ? schema.titleJa ?? schema.title : schema.title;
+}
+
+export function localizedSchemaPropTitle(
+  prop: SchemaProp,
+  locale: 'ja' | 'en'
+): string {
+  return locale === 'ja' ? prop.titleJa ?? prop.title : prop.title;
+}
+
+export function localizedSchemaPropDescription(
+  prop: SchemaProp,
+  locale: 'ja' | 'en'
+): string | undefined {
+  return locale === 'ja' ? prop.descriptionJa ?? prop.description : prop.description;
 }
 
 export function humanizeKey(key: string): string {

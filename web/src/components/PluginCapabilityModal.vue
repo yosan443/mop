@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr } from '../i18n';
 import { computed } from 'vue';
 import { PluginItem } from '../stores/plugins';
 import AppIcon from './AppIcon.vue';
@@ -35,7 +36,7 @@ const capabilities = computed<Capabilities | null>(() => {
 function asList(value: unknown): string[] {
   if (!value) return [];
   if (Array.isArray(value)) return value.map(String);
-  if (value === true) return ['許可'];
+  if (value === true) return [tr('許可')];
   return [];
 }
 
@@ -43,12 +44,12 @@ const groups = computed(() => {
   const cap = capabilities.value;
   if (!cap) return [];
   return [
-    { key: 'jobs', label: 'ジョブ実行', items: asList(cap.jobs) },
-    { key: 'resources_read', label: 'リソース閲覧', items: asList(cap.resources_read) },
-    { key: 'resources_action', label: 'リソース操作', items: asList(cap.resources_action) },
-    { key: 'filesystem_read', label: 'ファイル読み取り', items: asList(cap.filesystem_read) },
-    { key: 'filesystem_write', label: 'ファイル書き込み', items: asList(cap.filesystem_write) },
-    { key: 'network', label: 'ネットワーク', items: asList(cap.network) },
+    { key: 'jobs', label: tr('ジョブ実行'), items: asList(cap.jobs) },
+    { key: 'resources_read', label: tr('リソース閲覧'), items: asList(cap.resources_read) },
+    { key: 'resources_action', label: tr('リソース操作'), items: asList(cap.resources_action) },
+    { key: 'filesystem_read', label: tr('ファイル読み取り'), items: asList(cap.filesystem_read) },
+    { key: 'filesystem_write', label: tr('ファイル書き込み'), items: asList(cap.filesystem_write) },
+    { key: 'network', label: tr('ネットワーク'), items: asList(cap.network) },
   ].filter((g) => g.items.length > 0);
 });
 </script>
@@ -60,21 +61,21 @@ const groups = computed(() => {
         <div class="title-group">
           <span class="modal-icon"><AppIcon name="shield" :size="20" /></span>
           <div>
-            <h3 class="modal-title" id="capability-modal-title">プラグインの有効化と権限承認</h3>
+            <h3 class="modal-title" id="capability-modal-title">{{ tr('プラグインの有効化と権限承認') }}</h3>
             <p class="modal-subtitle">{{ plugin.name }} ({{ plugin.id }})</p>
           </div>
         </div>
-        <button class="btn-close" type="button" aria-label="閉じる" @click="emit('close')">
+        <button class="btn-close" type="button" :aria-label="tr('閉じる')" @click="emit('close')">
           <AppIcon name="x" :size="18" />
         </button>
       </div>
 
       <div class="modal-body">
         <p class="desc-text">
-          有効化すると、以下の権限がこのプラグインに付与されます。内容を確認してから承認してください。
+          {{ tr('有効化すると、以下の権限がこのプラグインに付与されます。内容を確認してから承認してください。') }}
         </p>
 
-        <div v-if="groups.length === 0" class="cap-empty">要求されている権限はありません。</div>
+        <div v-if="groups.length === 0" class="cap-empty">{{ tr('要求されている権限はありません。') }}</div>
 
         <section v-for="group in groups" :key="group.key" class="cap-group">
           <h4 class="cap-title">{{ group.label }}</h4>
@@ -88,19 +89,19 @@ const groups = computed(() => {
 
         <div class="security-note">
           <AppIcon name="warning" :size="16" />
-          <span>プラグインは専用ユーザー・別プロセスで実行されます。信頼できる提供元のプラグインだけを有効化してください。</span>
+          <span>{{ tr('プラグインは専用ユーザー・別プロセスで実行されます。信頼できる提供元のプラグインだけを有効化してください。') }}</span>
         </div>
       </div>
 
       <div class="modal-footer">
-        <button class="btn btn-secondary" :disabled="loading" @click="emit('close')">キャンセル</button>
+        <button class="btn btn-secondary" :disabled="loading" @click="emit('close')">{{ tr('キャンセル') }}</button>
         <button
           class="btn btn-primary"
           :disabled="loading"
           id="btn-confirm-enable"
           @click="emit('confirm')"
         >
-          {{ loading ? '起動中...' : '承認して有効化' }}
+          {{  loading ? tr('起動中...') : tr('承認して有効化')  }}
         </button>
       </div>
     </div>

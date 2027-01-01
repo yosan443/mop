@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { tr } from '../i18n';
+import { apiError, errorText } from '../apiError';
 import { computed, onMounted, ref } from 'vue';
 import AppShell from '../layouts/AppShell.vue';
 import PageHeader from '../components/PageHeader.vue';
@@ -97,8 +99,6 @@ const emptyConfig = (): HostConfig => ({
 });
 
 const form = ref<HostConfig>(emptyConfig());
-const systemdUnitsText = ref('');
-const dockerContainersText = ref('');
 const webhookEnabled = ref(false);
 const loading = ref(true);
 const busy = ref(false);
@@ -111,6 +111,7 @@ const errorMessage = ref('');
 const successMessage = ref('');
 const changedKeys = ref<string[]>([]);
 const restartScheduled = ref(false);
+const polkitCopied = ref(false);
 
 const systemdCandidates = ref<SystemdCandidate[]>([]);
 const dockerCandidates = ref<DockerCandidate[]>([]);
@@ -150,20 +151,11 @@ function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-function normalizeLineList(text: string): string[] {
-  return text
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line !== '');
-}
-
 function applyLoadedConfig(res: ConfigResponse) {
   const source = res.draft ?? res.applied;
   const cfg = clone(source);
   cfg.notifications = cfg.notifications ?? { webhook: null };
   form.value = cfg;
-  systemdUnitsText.value = cfg.resources.systemd.units.join('\n');
-  dockerContainersText.value = cfg.resources.docker.containers.join('\n');
   webhookEnabled.value = !!cfg.notifications.webhook;
   if (!cfg.notifications.webhook) {
     cfg.notifications.webhook = { endpoint: '', topic: null, bearer_env: null, bearer_file: null };
@@ -186,8 +178,6 @@ function applyLoadedConfig(res: ConfigResponse) {
 function buildPayload(): HostConfig {
   const cfg = clone(form.value);
   cfg.server.public_url = cfg.server.public_url?.trim() ? cfg.server.public_url.trim() : null;
-  cfg.resources.systemd.units = normalizeLineList(systemdUnitsText.value);
-  cfg.resources.docker.containers = normalizeLineList(dockerContainersText.value);
   const webhook = cfg.notifications.webhook;
   if (webhookEnabled.value && webhook) {
     cfg.notifications.webhook = {
@@ -208,10 +198,10 @@ async function loadConfig() {
   try {
     const res = await fetch('/api/v1/config', { credentials: 'include' });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error?.message || '設定の読み込みに失敗しました');
+    if (!res.ok) throw apiError(res.status, data, '設定の読み込みに失敗しました', 'Failed to load settings');
     applyLoadedConfig(data as ConfigResponse);
   } catch (err: any) {
-    errorMessage.value = err.message || '設定の読み込みに失敗しました';
+    errorMessage.value = errorText(err, '設定の読み込みに失敗しました', 'Failed to load settings');
   } finally {
     loading.value = false;
   }
@@ -234,28 +224,62 @@ function setWebhookEnabled(checked: boolean) {
   markDirty();
 }
 
+const polkitCommand = computed(
+  () => `sudo mop --config ${configPath.value || '/etc/mop/config.toml'} polkit-rules --output /etc/polkit-1/rules.d/50-mop.rules`,
+);
+
 function isSystemdInDraft(name: string) {
-  return normalizeLineList(systemdUnitsText.value).includes(name);
+  return form.value.resources.systemd.units.includes(name);
 }
 
 function isDockerInDraft(name: string) {
-  return normalizeLineList(dockerContainersText.value).includes(name);
+  return form.value.resources.docker.containers.includes(name);
 }
 
 function addSystemdCandidate(name: string) {
   if (isSystemdInDraft(name)) return;
-  const lines = normalizeLineList(systemdUnitsText.value);
-  lines.push(name);
-  systemdUnitsText.value = lines.join('\n');
+  form.value.resources.systemd.units.push(name);
+  markDirty();
+}
+
+function removeSystemdCandidate(name: string) {
+  const idx = form.value.resources.systemd.units.indexOf(name);
+  if (idx === -1) return;
+  form.value.resources.systemd.units.splice(idx, 1);
   markDirty();
 }
 
 function addDockerCandidate(name: string) {
   if (isDockerInDraft(name)) return;
-  const lines = normalizeLineList(dockerContainersText.value);
-  lines.push(name);
-  dockerContainersText.value = lines.join('\n');
+  form.value.resources.docker.containers.push(name);
   markDirty();
+}
+
+function removeDockerCandidate(name: string) {
+  const idx = form.value.resources.docker.containers.indexOf(name);
+  if (idx === -1) return;
+  form.value.resources.docker.containers.splice(idx, 1);
+  markDirty();
+}
+
+async function copyPolkitCommand() {
+  const command = polkitCommand.value;
+  try {
+    await navigator.clipboard.writeText(command);
+  } catch {
+    const textarea = document.createElement('textarea');
+    textarea.value = command;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    document.execCommand('copy');
+    textarea.remove();
+  }
+  polkitCopied.value = true;
+  window.setTimeout(() => {
+    polkitCopied.value = false;
+  }, 2000);
 }
 
 async function loadSystemdCandidates() {
@@ -266,11 +290,11 @@ async function loadSystemdCandidates() {
     const res = await fetch('/api/v1/config/candidates/systemd', { credentials: 'include' });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
-      throw new Error(data?.error?.message || `Systemd 候補の取得に失敗しました (${res.status})`);
+      throw apiError(res.status, data ?? {}, `Systemd 候補の取得に失敗しました (${res.status})`, `Failed to load systemd candidates (${res.status})`);
     }
     systemdCandidates.value = Array.isArray(data) ? data : [];
   } catch (err: any) {
-    systemdCandidateError.value = err?.message || 'Systemd 候補の取得に失敗しました';
+    systemdCandidateError.value = errorText(err, 'Systemd 候補の取得に失敗しました', 'Failed to load systemd candidates');
   } finally {
     loadingSystemdCandidates.value = false;
   }
@@ -284,11 +308,11 @@ async function loadDockerCandidates() {
     const res = await fetch('/api/v1/config/candidates/docker', { credentials: 'include' });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
-      throw new Error(data?.error?.message || `Docker 候補の取得に失敗しました (${res.status})`);
+      throw apiError(res.status, data ?? {}, `Docker 候補の取得に失敗しました (${res.status})`, `Failed to load Docker candidates (${res.status})`);
     }
     dockerCandidates.value = Array.isArray(data) ? data : [];
   } catch (err: any) {
-    dockerCandidateError.value = err?.message || 'Docker 候補の取得に失敗しました';
+    dockerCandidateError.value = errorText(err, 'Docker 候補の取得に失敗しました', 'Failed to load Docker candidates');
   } finally {
     loadingDockerCandidates.value = false;
   }
@@ -308,12 +332,12 @@ async function handleSave() {
       body: JSON.stringify({ config: payload }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error?.message || '下書き設定の保存に失敗しました');
+    if (!res.ok) throw apiError(res.status, data, '下書き設定の保存に失敗しました', 'Failed to save the draft settings');
     hasDraft.value = true;
     dirty.value = false;
-    successMessage.value = '下書き設定を保存しました。内容を確認して「設定を適用」を実行してください。';
+    successMessage.value = tr('下書き設定を保存しました。内容を確認して「設定を適用」を実行してください。');
   } catch (err: any) {
-    errorMessage.value = err.message || '下書き設定の保存に失敗しました';
+    errorMessage.value = errorText(err, '下書き設定の保存に失敗しました', 'Failed to save the draft settings');
   } finally {
     busy.value = false;
   }
@@ -333,41 +357,49 @@ async function handleApply() {
       credentials: 'include',
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error?.message || '設定の適用に失敗しました');
+    if (!res.ok) throw apiError(res.status, data, '設定の適用に失敗しました', 'Failed to apply settings');
     changedKeys.value = data.changed_keys ?? [];
     restartScheduled.value = !!data.restart_scheduled;
     hasDraft.value = false;
     dirty.value = false;
-    restartRequired.value = !!data.restart_scheduled;
-    successMessage.value = data.message || '設定を適用しました。';
+    restartRequired.value = !!data.restart_required;
+    successMessage.value = !data.restart_required
+      ? tr('設定を適用しました。')
+      : restartScheduled.value
+        ? tr('設定ファイルを更新し、mop サービスの再起動を予約しました。')
+        : tr('設定ファイルを更新しました。サービスを手動で再起動すると反映されます。');
   } catch (err: any) {
-    errorMessage.value = err.message || '設定の適用に失敗しました';
+    errorMessage.value = errorText(err, '設定の適用に失敗しました', 'Failed to apply settings');
   } finally {
     busy.value = false;
   }
 }
 
-onMounted(loadConfig);
+onMounted(() => {
+  void loadConfig();
+  void loadSystemdCandidates();
+  void loadDockerCandidates();
+});
 </script>
 
 <template>
   <AppShell>
     <div class="page host-settings-page" id="host-settings-page">
       <PageHeader
-        title="サーバー設定"
-        description="mop デーモンの設定ファイルを編集し、適用時に再起動します"
+        :title="tr('サーバー設定')"
+        :description="tr('mop デーモンの設定ファイルを編集し、適用時に再起動します')"
       />
 
       <div v-if="configPath" class="config-location">
-        <span class="label">設定ファイル</span>
+        <span class="label">{{ tr('設定ファイル') }}</span>
         <code>{{ configPath }}</code>
-        <span v-if="!configExists" class="badge badge-warning">ファイルなし</span>
-        <span v-else-if="restartRequired" class="badge badge-warning">再起動待ち</span>
+        <span v-if="!configExists" class="badge badge-warning">{{ tr('ファイルなし') }}</span>
+        <span v-else-if="restartRequired" class="badge badge-warning">{{ tr('再起動待ち') }}</span>
       </div>
 
       <div v-if="!configExists && !loading" class="alert alert-warning">
         <AppIcon name="warning" :size="17" />
-        <span>設定ファイルが存在しないため、この画面から適用できません。適用時に既存の config.toml が必要です。</span>
+        <span>{{ tr('設定ファイルが存在しないため、この画面から適用できません。適用時に既存の config.toml が必要です。') }}</span>
       </div>
 
       <div v-if="errorMessage" class="banner banner-error" role="alert">
@@ -379,72 +411,72 @@ onMounted(loadConfig);
         <AppIcon name="check" :size="17" />
         <span>
           {{ successMessage }}
-          <template v-if="restartScheduled"> 再起動後にこの画面を再読み込みしてください。</template>
+          <template v-if="restartScheduled"> {{ tr('再起動後にこの画面を再読み込みしてください。') }}</template>
         </span>
       </div>
 
       <div v-if="changedKeys.length > 0" class="changed-keys">
-        <span class="label">変更された項目</span>
+        <span class="label">{{ tr('変更された項目') }}</span>
         <code v-for="key in changedKeys" :key="key">{{ key }}</code>
       </div>
 
       <div v-if="loading" class="state-box">
         <div class="spinner"></div>
-        <p>設定を読み込み中...</p>
+        <p>{{ tr('設定を読み込み中...') }}</p>
       </div>
 
       <form v-else class="settings-form" @input="markDirty" @change="markDirty" @submit.prevent="handleSave">
         <section class="settings-section">
-          <h2>サーバー</h2>
+          <h2>{{ tr('サーバー') }}</h2>
           <div class="field-grid">
             <div class="form-group">
-              <label class="form-label" for="cfg-server-bind">バインドアドレス</label>
+              <label class="form-label" for="cfg-server-bind">{{ tr('バインドアドレス') }}</label>
               <input id="cfg-server-bind" v-model="form.server.bind" class="form-input mono" type="text" placeholder="127.0.0.1:8787" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-public-url">公開 URL</label>
+              <label class="form-label" for="cfg-public-url">{{ tr('公開 URL') }}</label>
               <input id="cfg-public-url" v-model="form.server.public_url" class="form-input mono" type="text" placeholder="https://mop.example.com" />
-              <span class="form-help">オリジンのみ (パス・クエリなし)。空欄で未設定。</span>
+              <span class="form-help">{{ tr('オリジンのみ (パス・クエリなし)。空欄で未設定。') }}</span>
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-db-path">データベースパス</label>
+              <label class="form-label" for="cfg-db-path">{{ tr('データベースパス') }}</label>
               <input id="cfg-db-path" v-model="form.database.path" class="form-input mono" type="text" />
             </div>
           </div>
         </section>
 
         <section class="settings-section">
-          <h2>認証</h2>
+          <h2>{{ tr('認証') }}</h2>
           <div class="field-grid">
             <div class="form-group">
-              <label class="form-label" for="cfg-registration">登録モード</label>
+              <label class="form-label" for="cfg-registration">{{ tr('登録モード') }}</label>
               <select id="cfg-registration" v-model="form.auth.registration" class="input">
-                <option value="first_user">最初のユーザーのみ</option>
-                <option value="open">誰でも登録可能</option>
-                <option value="closed">登録不可</option>
+                <option value="first_user">{{ tr('最初のユーザーのみ') }}</option>
+                <option value="open">{{ tr('誰でも登録可能') }}</option>
+                <option value="closed">{{ tr('登録不可') }}</option>
               </select>
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-min-password">最小パスワード長</label>
+              <label class="form-label" for="cfg-min-password">{{ tr('最小パスワード長') }}</label>
               <input id="cfg-min-password" v-model.number="form.auth.min_password_len" class="form-input mono" type="number" min="8" max="1024" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-session-hours">セッション有効時間 (時間)</label>
+              <label class="form-label" for="cfg-session-hours">{{ tr('セッション有効時間 (時間)') }}</label>
               <input id="cfg-session-hours" v-model.number="form.auth.session_hours" class="form-input mono" type="number" min="1" max="8760" />
             </div>
           </div>
         </section>
 
         <section class="settings-section">
-          <h2>リソース</h2>
+          <h2>{{ tr('リソース') }}</h2>
           <label class="checkbox-row">
             <input v-model="form.resources.fake" type="checkbox" />
-            <span>モックバックエンドを使用する (テスト専用)</span>
+            <span>{{ tr('モックバックエンドを使用する (テスト専用)') }}</span>
           </label>
 
           <div class="subsection">
             <div class="subsection-head">
-              <h3>Systemd ユニット</h3>
+              <h3>{{ tr('Systemd ユニット') }}</h3>
               <button
                 type="button"
                 class="btn btn-secondary btn-sm"
@@ -453,13 +485,31 @@ onMounted(loadConfig);
                 @click="loadSystemdCandidates"
               >
                 <AppIcon name="search" :size="14" />
-                {{ loadingSystemdCandidates ? '確認中...' : '候補を確認' }}
+                {{ loadingSystemdCandidates ? tr('読み込み中...') : systemdCandidatesLoaded ? tr('再読み込み') : tr('候補を確認') }}
               </button>
             </div>
-            <div class="form-group">
-              <label class="form-label" for="cfg-systemd-units">許可ユニット (1 行に 1 つ)</label>
-              <textarea id="cfg-systemd-units" v-model="systemdUnitsText" class="form-input mono" rows="4" placeholder="caddy.service"></textarea>
-              <span class="form-help">ワイルドカードとパスは使用できません。</span>
+
+            <div class="selected-list-wrap">
+              <div class="selected-list-head">
+                <span class="form-label">{{ tr('管理対象ユニット') }}</span>
+                <span class="candidate-count">{{ form.resources.systemd.units.length }} {{ tr('件') }}</span>
+              </div>
+              <div v-if="form.resources.systemd.units.length === 0" class="candidate-note" id="systemd-selected-empty">
+                {{ tr('管理対象のユニットはありません。候補から追加してください。') }}
+              </div>
+              <ul v-else class="candidate-list selected-list" id="systemd-selected-list">
+                <li v-for="name in form.resources.systemd.units" :key="name" class="candidate-row">
+                  <span class="candidate-name">{{ name }}</span>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-xs"
+                    :id="`btn-remove-systemd-${name}`"
+                    @click="removeSystemdCandidate(name)"
+                  >
+                    {{ tr('解除') }}
+                  </button>
+                </li>
+              </ul>
             </div>
 
             <div v-if="systemdCandidatesLoaded" class="candidate-panel" id="systemd-candidates-panel">
@@ -467,20 +517,21 @@ onMounted(loadConfig);
                 <AppIcon name="warning" :size="15" />
                 <span>{{ systemdCandidateError }}</span>
               </div>
+              <div v-else-if="loadingSystemdCandidates" class="candidate-note">{{ tr('読み込み中...') }}</div>
               <template v-else>
                 <div class="candidate-toolbar">
                   <input
                     v-model="systemdCandidateQuery"
                     type="search"
                     class="form-input candidate-search"
-                    placeholder="ユニット名・説明で絞り込み"
-                    aria-label="Systemd 候補を絞り込み"
+                    :placeholder="tr('ユニット名・説明で絞り込み')"
+                    :aria-label="tr('Systemd 候補を絞り込み')"
                     @input.stop
                     @keydown.enter.prevent
                   />
-                  <span class="candidate-count">{{ filteredSystemdCandidates.length }} 件</span>
+                  <span class="candidate-count">{{ filteredSystemdCandidates.length }} {{ tr('件') }}</span>
                 </div>
-                <div v-if="filteredSystemdCandidates.length === 0" class="candidate-note">該当する候補がありません。</div>
+                <div v-if="filteredSystemdCandidates.length === 0" class="candidate-note">{{ tr('該当する候補がありません。') }}</div>
                 <ul v-else class="candidate-list">
                   <li v-for="candidate in filteredSystemdCandidates" :key="candidate.name" class="candidate-row">
                     <div class="candidate-main">
@@ -498,18 +549,18 @@ onMounted(loadConfig);
                       :disabled="isSystemdInDraft(candidate.name)"
                       @click="addSystemdCandidate(candidate.name)"
                     >
-                      {{ isSystemdInDraft(candidate.name) ? '追加済み' : '追加' }}
+                      {{ isSystemdInDraft(candidate.name) ? tr('追加済み') : tr('追加') }}
                     </button>
                   </li>
                 </ul>
                 <p class="candidate-note">
-                  候補はメタデータ表示のみです。「追加」は下書きの許可リストに加えるだけで、下書き保存と設定適用までは管理対象になりません。
+                  {{ tr('候補はメタデータ表示のみです。「追加」は下書きの許可リストに加えるだけで、下書き保存と設定適用までは管理対象になりません。') }}
                 </p>
               </template>
             </div>
 
             <div class="form-group">
-              <span class="form-label">許可する操作</span>
+              <span class="form-label">{{ tr('許可する操作') }}</span>
               <div class="checkbox-group">
                 <label v-for="a in actions" :key="`sys-${a}`" class="checkbox-row">
                   <input
@@ -521,16 +572,24 @@ onMounted(loadConfig);
                 </label>
               </div>
             </div>
-            <p class="form-help">
-              追加したユニットの状態・ログは設定適用と mop の再起動後に表示されます。start/stop/restart を有効にするには、管理者が
-              <code>sudo mop polkit-rules --output /etc/polkit-1/rules.d/50-mop.rules</code>
-              を実行して polkit を再読み込みしてください。
-            </p>
+
+            <div class="polkit-callout" id="polkit-command-panel">
+              <p class="form-help">
+                {{ tr('追加したユニットの状態・ログは設定適用と mop の再起動後に表示されます。start/stop/restart を有効にするには、管理者が') }}
+              </p>
+              <div class="command-row">
+                <code id="polkit-command-text">{{ polkitCommand }}</code>
+                <button type="button" class="btn btn-secondary btn-xs" id="btn-copy-polkit-command" @click="copyPolkitCommand">
+                  {{ polkitCopied ? tr('コピーしました') : tr('コピー') }}
+                </button>
+              </div>
+              <p class="form-help">{{ tr('上記のコマンドを実行して polkit を再読み込みしてください。') }}</p>
+            </div>
           </div>
 
           <div class="subsection">
             <div class="subsection-head">
-              <h3>Docker コンテナ</h3>
+              <h3>{{ tr('Docker コンテナ') }}</h3>
               <button
                 type="button"
                 class="btn btn-secondary btn-sm"
@@ -539,18 +598,31 @@ onMounted(loadConfig);
                 @click="loadDockerCandidates"
               >
                 <AppIcon name="search" :size="14" />
-                {{ loadingDockerCandidates ? '確認中...' : '候補を確認' }}
+                {{ loadingDockerCandidates ? tr('読み込み中...') : dockerCandidatesLoaded ? tr('再読み込み') : tr('候補を確認') }}
               </button>
             </div>
-            <div class="field-grid">
-              <div class="form-group">
-                <label class="form-label" for="cfg-docker-containers">許可コンテナ (1 行に 1 つ)</label>
-                <textarea id="cfg-docker-containers" v-model="dockerContainersText" class="form-input mono" rows="4"></textarea>
+
+            <div class="selected-list-wrap">
+              <div class="selected-list-head">
+                <span class="form-label">{{ tr('管理対象コンテナ') }}</span>
+                <span class="candidate-count">{{ form.resources.docker.containers.length }} {{ tr('件') }}</span>
               </div>
-              <div class="form-group">
-                <label class="form-label" for="cfg-label-selector">管理ラベルセレクタ</label>
-                <input id="cfg-label-selector" v-model="form.resources.docker.label_selector" class="form-input mono" type="text" />
+              <div v-if="form.resources.docker.containers.length === 0" class="candidate-note" id="docker-selected-empty">
+                {{ tr('管理対象のコンテナはありません。候補から追加してください。') }}
               </div>
+              <ul v-else class="candidate-list selected-list" id="docker-selected-list">
+                <li v-for="name in form.resources.docker.containers" :key="name" class="candidate-row">
+                  <span class="candidate-name">{{ name }}</span>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-xs"
+                    :id="`btn-remove-docker-${name}`"
+                    @click="removeDockerCandidate(name)"
+                  >
+                    {{ tr('解除') }}
+                  </button>
+                </li>
+              </ul>
             </div>
 
             <div v-if="dockerCandidatesLoaded" class="candidate-panel" id="docker-candidates-panel">
@@ -558,20 +630,21 @@ onMounted(loadConfig);
                 <AppIcon name="warning" :size="15" />
                 <span>{{ dockerCandidateError }}</span>
               </div>
+              <div v-else-if="loadingDockerCandidates" class="candidate-note">{{ tr('読み込み中...') }}</div>
               <template v-else>
                 <div class="candidate-toolbar">
                   <input
                     v-model="dockerCandidateQuery"
                     type="search"
                     class="form-input candidate-search"
-                    placeholder="コンテナ名・イメージで絞り込み"
-                    aria-label="Docker 候補を絞り込み"
+                    :placeholder="tr('コンテナ名・イメージで絞り込み')"
+                    :aria-label="tr('Docker 候補を絞り込み')"
                     @input.stop
                     @keydown.enter.prevent
                   />
-                  <span class="candidate-count">{{ filteredDockerCandidates.length }} 件</span>
+                  <span class="candidate-count">{{ filteredDockerCandidates.length }} {{ tr('件') }}</span>
                 </div>
-                <div v-if="filteredDockerCandidates.length === 0" class="candidate-note">該当する候補がありません。</div>
+                <div v-if="filteredDockerCandidates.length === 0" class="candidate-note">{{ tr('該当する候補がありません。') }}</div>
                 <ul v-else class="candidate-list">
                   <li v-for="candidate in filteredDockerCandidates" :key="candidate.name" class="candidate-row">
                     <div class="candidate-main">
@@ -590,18 +663,23 @@ onMounted(loadConfig);
                       :disabled="isDockerInDraft(candidate.name)"
                       @click="addDockerCandidate(candidate.name)"
                     >
-                      {{ isDockerInDraft(candidate.name) ? '追加済み' : '追加' }}
+                      {{ isDockerInDraft(candidate.name) ? tr('追加済み') : tr('追加') }}
                     </button>
                   </li>
                 </ul>
                 <p class="candidate-note">
-                  候補はメタデータ表示のみです。「追加」は下書きの許可リストに加えるだけで、下書き保存と設定適用までは管理対象になりません。
+                  {{ tr('候補はメタデータ表示のみです。「追加」は下書きの許可リストに加えるだけで、下書き保存と設定適用までは管理対象になりません。') }}
                 </p>
               </template>
             </div>
 
             <div class="form-group">
-              <span class="form-label">許可する操作</span>
+              <label class="form-label" for="cfg-label-selector">{{ tr('管理ラベルセレクタ') }}</label>
+              <input id="cfg-label-selector" v-model="form.resources.docker.label_selector" class="form-input mono" type="text" />
+            </div>
+
+            <div class="form-group">
+              <span class="form-label">{{ tr('許可する操作') }}</span>
               <div class="checkbox-group">
                 <label v-for="a in actions" :key="`docker-${a}`" class="checkbox-row">
                   <input
@@ -614,115 +692,115 @@ onMounted(loadConfig);
               </div>
             </div>
             <p class="form-help">
-              Docker 候補の取得と操作には、mop サービスから Docker ソケットへ接続できる権限が必要です。追加したコンテナは設定適用と mop の再起動後に管理対象になります。
+              {{ tr('Docker 候補の取得と操作には、mop サービスから Docker ソケットへ接続できる権限が必要です。追加したコンテナは設定適用と mop の再起動後に管理対象になります。') }}
             </p>
           </div>
         </section>
 
         <section class="settings-section">
-          <h2>制限</h2>
+          <h2>{{ tr('制限') }}</h2>
           <div class="field-grid three">
             <div class="form-group">
-              <label class="form-label" for="cfg-log-history">履歴行数 / リソース</label>
+              <label class="form-label" for="cfg-log-history">{{ tr('履歴行数 / リソース') }}</label>
               <input id="cfg-log-history" v-model.number="form.limits.logs.history_lines_per_resource" class="form-input mono" type="number" min="1" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-log-ring">リングバッファ行数</label>
+              <label class="form-label" for="cfg-log-ring">{{ tr('リングバッファ行数') }}</label>
               <input id="cfg-log-ring" v-model.number="form.limits.logs.ring_buffer_lines_per_resource" class="form-input mono" type="number" min="1" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-log-line-bytes">最大行バイト数</label>
+              <label class="form-label" for="cfg-log-line-bytes">{{ tr('最大行バイト数') }}</label>
               <input id="cfg-log-line-bytes" v-model.number="form.limits.logs.max_line_bytes" class="form-input mono" type="number" min="64" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-streams-user">同時ストリーム数 / ユーザー</label>
+              <label class="form-label" for="cfg-streams-user">{{ tr('同時ストリーム数 / ユーザー') }}</label>
               <input id="cfg-streams-user" v-model.number="form.limits.logs.max_streams_per_user" class="form-input mono" type="number" min="1" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-streams-instance">同時ストリーム数 / インスタンス</label>
+              <label class="form-label" for="cfg-streams-instance">{{ tr('同時ストリーム数 / インスタンス') }}</label>
               <input id="cfg-streams-instance" v-model.number="form.limits.logs.max_streams_per_instance" class="form-input mono" type="number" min="1" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-action-rate">操作レート上限 / 分</label>
+              <label class="form-label" for="cfg-action-rate">{{ tr('操作レート上限 / 分') }}</label>
               <input id="cfg-action-rate" v-model.number="form.limits.actions.rate_limit_per_user_per_minute" class="form-input mono" type="number" min="1" max="10000" />
             </div>
           </div>
         </section>
 
         <section class="settings-section">
-          <h2>プラグイン</h2>
+          <h2>{{ tr('プラグイン') }}</h2>
           <div class="field-grid three">
             <div class="form-group">
-              <label class="form-label" for="cfg-plugins-dir">プラグインディレクトリ</label>
+              <label class="form-label" for="cfg-plugins-dir">{{ tr('プラグインディレクトリ') }}</label>
               <input id="cfg-plugins-dir" v-model="form.plugins.dir" class="form-input mono" type="text" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-plugins-run">実行ディレクトリ</label>
+              <label class="form-label" for="cfg-plugins-run">{{ tr('実行ディレクトリ') }}</label>
               <input id="cfg-plugins-run" v-model="form.plugins.run_dir" class="form-input mono" type="text" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-crash-limit">クラッシュ上限</label>
+              <label class="form-label" for="cfg-crash-limit">{{ tr('クラッシュ上限') }}</label>
               <input id="cfg-crash-limit" v-model.number="form.plugins.crash_limit" class="form-input mono" type="number" min="1" max="1000" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-crash-window">クラッシュ観測時間 (秒)</label>
+              <label class="form-label" for="cfg-crash-window">{{ tr('クラッシュ観測時間 (秒)') }}</label>
               <input id="cfg-crash-window" v-model.number="form.plugins.crash_window_secs" class="form-input mono" type="number" min="1" max="86400" />
             </div>
           </div>
           <label class="checkbox-row">
             <input v-model="form.plugins.use_systemd_transient" type="checkbox" />
-            <span>systemd transient unit でプラグインを起動する</span>
+            <span>{{ tr('systemd transient unit でプラグインを起動する') }}</span>
           </label>
         </section>
 
         <section class="settings-section">
-          <h2>バックアップ</h2>
+          <h2>{{ tr('バックアップ') }}</h2>
           <div class="form-group">
-            <label class="form-label" for="cfg-backup-dir">バックアップ保存先</label>
+            <label class="form-label" for="cfg-backup-dir">{{ tr('バックアップ保存先') }}</label>
             <input id="cfg-backup-dir" v-model="form.backup.dir" class="form-input mono" type="text" />
           </div>
         </section>
 
         <section class="settings-section">
-          <h2>通知</h2>
+          <h2>{{ tr('通知') }}</h2>
           <label class="checkbox-row">
             <input type="checkbox" :checked="webhookEnabled" @change="setWebhookEnabled(($event.target as HTMLInputElement).checked)" />
-            <span>ジョブ完了を Webhook に通知する</span>
+            <span>{{ tr('ジョブ完了を Webhook に通知する') }}</span>
           </label>
           <template v-if="webhookEnabled && form.notifications.webhook">
             <div class="field-grid">
               <div class="form-group">
-                <label class="form-label" for="cfg-webhook-endpoint">通知先エンドポイント</label>
+                <label class="form-label" for="cfg-webhook-endpoint">{{ tr('通知先エンドポイント') }}</label>
                 <input id="cfg-webhook-endpoint" v-model="form.notifications.webhook.endpoint" class="form-input mono" type="text" placeholder="https://ntfy.example.com" />
               </div>
               <div class="form-group">
-                <label class="form-label" for="cfg-webhook-topic">トピック</label>
+                <label class="form-label" for="cfg-webhook-topic">{{ tr('トピック') }}</label>
                 <input id="cfg-webhook-topic" v-model="form.notifications.webhook.topic" class="form-input mono" type="text" placeholder="mop" />
               </div>
               <div class="form-group">
-                <label class="form-label" for="cfg-webhook-env">Bearer 環境変数名</label>
+                <label class="form-label" for="cfg-webhook-env">{{ tr('Bearer 環境変数名') }}</label>
                 <input id="cfg-webhook-env" v-model="form.notifications.webhook.bearer_env" class="form-input mono" type="text" placeholder="MOP_WEBHOOK_TOKEN" />
-                <span class="form-help">トークンそのものは保存しません。</span>
+                <span class="form-help">{{ tr('トークンそのものは保存しません。') }}</span>
               </div>
               <div class="form-group">
-                <label class="form-label" for="cfg-webhook-file">Bearer トークンファイル</label>
+                <label class="form-label" for="cfg-webhook-file">{{ tr('Bearer トークンファイル') }}</label>
                 <input id="cfg-webhook-file" v-model="form.notifications.webhook.bearer_file" class="form-input mono" type="text" placeholder="/etc/mop/webhook-token" />
               </div>
             </div>
-            <p class="form-help">bearer_env と bearer_file はどちらか一方だけを設定してください。</p>
+            <p class="form-help">{{ tr('bearer_env と bearer_file はどちらか一方だけを設定してください。') }}</p>
           </template>
         </section>
 
         <div class="settings-footer">
           <button type="button" class="btn btn-secondary" :disabled="!canSave" id="btn-save-host-config" @click="handleSave">
-            下書き保存
+            {{ tr('下書き保存') }}
           </button>
           <button type="button" class="btn btn-primary" :disabled="!canApply" id="btn-apply-host-config" @click="handleApply">
-            設定を適用
+            {{ tr('設定を適用') }}
           </button>
         </div>
         <p class="footer-note">
-          「設定を適用」は設定ファイルを書き換え、systemd 管理下では mop サービスを再起動します。適用前に下書き保存が必要です。
+          {{ tr('「設定を適用」は設定ファイルを書き換え、systemd 管理下では mop サービスを再起動します。適用前に下書き保存が必要です。') }}
         </p>
       </form>
     </div>
@@ -1030,5 +1108,56 @@ textarea.form-input {
   .footer-note {
     text-align: left;
   }
+}
+</style>
+
+<style scoped>
+.selected-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.selected-list-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.selected-list {
+  max-height: 180px;
+}
+
+.polkit-callout {
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius);
+  background: var(--mop-surface-inset, var(--mop-bg));
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.polkit-callout .form-help {
+  margin: 0;
+}
+
+.command-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.command-row code {
+  flex: 1;
+  min-width: 220px;
+  background: var(--mop-surface-raised);
+  border: 1px solid var(--mop-border);
+  border-radius: var(--mop-radius-sm);
+  padding: 5px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
 }
 </style>

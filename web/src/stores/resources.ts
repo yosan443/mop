@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
+import { apiError, errorText } from '../apiError';
 
 export interface Resource {
   id: string;
@@ -44,13 +45,14 @@ export const useResourceStore = defineStore('resources', () => {
     try {
       const res = await fetch('/api/v1/resources', { credentials: 'include' });
       if (!res.ok) {
-        throw new Error(`Failed to fetch resources: ${res.statusText}`);
+        const data = await res.json().catch(() => ({}));
+        throw apiError(res.status, data, 'リソース一覧の取得に失敗しました', 'Failed to load resources');
       }
       resources.value = await res.json();
       // Also fetch details for each resource
       await Promise.allSettled(resources.value.map(r => fetchResourceDetail(r.id)));
     } catch (e: any) {
-      error.value = e.message;
+      error.value = errorText(e, 'リソース一覧の取得に失敗しました', 'Failed to load resources');
     } finally {
       loading.value = false;
     }
@@ -77,8 +79,8 @@ export const useResourceStore = defineStore('resources', () => {
     });
 
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: { message: 'Action failed' } }));
-      throw new Error(err.error?.message || `Action failed with ${res.status}`);
+      const data = await res.json().catch(() => ({}));
+      throw apiError(res.status, data, '操作に失敗しました', 'Action failed');
     }
 
     const data = await res.json();

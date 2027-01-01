@@ -71,6 +71,7 @@ impl DownloadConfig {
         serde_json::json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "title": "DownloadConfig",
+            "title_ja": "ダウンロード設定",
             "type": "object",
             "properties": {
                 "download_dir": {
@@ -78,33 +79,43 @@ impl DownloadConfig {
                     "format": "path",
                     "default": default_dir,
                     "title": "Download directory",
-                    "description": "Existing destination directory for downloaded files. External directories are allowed when already present, writable by the plugin user, free of symlinks, and not protected system locations. The directory is never created automatically."
+                    "description": "Existing destination directory for downloaded files. External directories are allowed when already present, writable by the plugin user, free of symlinks, and not protected system locations. The directory is never created automatically.",
+                    "title_ja": "ダウンロード先ディレクトリ",
+                    "description_ja": "ダウンロードしたファイルの保存先。既存のディレクトリで、プラグインユーザーが書き込め、シンボリックリンクを含まず、保護されたシステム領域でなければ外部パスも指定できます。ディレクトリは自動作成されません。"
                 },
                 "overwrite": {
                     "type": "boolean",
                     "default": false,
                     "title": "Overwrite",
-                    "description": "Overwrite an existing destination file instead of failing"
+                    "description": "Overwrite an existing destination file instead of failing",
+                    "title_ja": "上書き",
+                    "description_ja": "既存の保存先ファイルを上書きする（失敗にしない）"
                 },
                 "max_file_size_mib": {
                     "type": "integer",
                     "minimum": 1,
                     "default": DEFAULT_MAX_FILE_SIZE_MIB,
                     "title": "Max file size (MiB)",
-                    "description": "Maximum size of a single download in mebibytes"
+                    "description": "Maximum size of a single download in mebibytes",
+                    "title_ja": "最大ファイルサイズ (MiB)",
+                    "description_ja": "1 回のダウンロードの最大サイズ（MiB）"
                 },
                 "allow_private_networks": {
                     "type": "boolean",
                     "default": false,
                     "title": "Allow private networks",
-                    "description": "Allow loopback and private network destinations (link-local addresses stay blocked)"
+                    "description": "Allow loopback and private network destinations (link-local addresses stay blocked)",
+                    "title_ja": "プライベートネットワークを許可",
+                    "description_ja": "ループバックおよびプライベートネットワーク宛先を許可（リンクローカルは常に拒否）"
                 },
                 "timeout_secs": {
                     "type": "integer",
                     "minimum": 1,
                     "default": DEFAULT_TIMEOUT_SECS,
                     "title": "Idle timeout (seconds)",
-                    "description": "Maximum time to wait without receiving data before failing the download"
+                    "description": "Maximum time to wait without receiving data before failing the download",
+                    "title_ja": "アイドルタイムアウト (秒)",
+                    "description_ja": "データを受信しない状態が続いた場合にダウンロードを失敗させるまでの時間"
                 }
             }
         })

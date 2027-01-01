@@ -58,10 +58,10 @@ test.describe('Viewer RBAC & Hidden Actions (M2)', () => {
 
     // 4. Verify action buttons do NOT exist on dashboard
     await expect(page.locator('.card-actions-footer')).not.toBeVisible();
-    await expect(page.locator('#btn-restart-systemd-caddy-service')).not.toBeVisible();
+    await expect(page.locator('#btn-restart-systemd-demo-api-service')).not.toBeVisible();
 
     // 5. Navigate to resource detail
-    await page.goto('/resources/systemd%3Acaddy.service');
+    await page.goto('/resources/systemd%3Ademo-api.service');
     await page.waitForLoadState('networkidle');
 
     // 6. Verify action buttons do NOT exist on detail page

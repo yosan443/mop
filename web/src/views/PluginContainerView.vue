@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { locale, tr } from '../i18n';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
@@ -8,6 +9,7 @@ import {
   PluginItem,
   parsePluginManifest,
   resolvePluginByPath,
+  localizedPluginName,
 } from '../stores/plugins';
 import AppShell from '../layouts/AppShell.vue';
 import AppIcon from '../components/AppIcon.vue';
@@ -32,7 +34,7 @@ const backTarget = computed(() =>
 function syncContextTheme(theme: 'dark' | 'light') {
   const el: any = mountedElement;
   if (el?.context) {
-    el.context = { ...el.context, theme };
+    el.context.theme = theme;
   }
 }
 
@@ -41,6 +43,14 @@ function onThemeEvent(e: Event) {
   if (detail?.theme === 'dark' || detail?.theme === 'light') {
     syncContextTheme(detail.theme);
   }
+}
+
+function syncContextLocale(nextLocale: 'ja' | 'en') {
+  const el: any = mountedElement;
+  if (el?.context) {
+    el.context.locale = nextLocale;
+  }
+  window.dispatchEvent(new CustomEvent('mop:locale', { detail: { locale: nextLocale } }));
 }
 
 async function loadAndMountPlugin() {
@@ -54,7 +64,7 @@ async function loadAndMountPlugin() {
   const p = resolvePluginByPath(pluginStore.plugins, route.path);
   if (!p) {
     plugin.value = null;
-    errorMessage.value = 'このページに対応するプラグインが見つかりません。プラグインが有効化されているか確認してください。';
+    errorMessage.value = tr('このページに対応するプラグインが見つかりません。プラグインが有効化されているか確認してください。');
     loading.value = false;
     return;
   }
@@ -97,6 +107,7 @@ async function loadAndMountPlugin() {
             }
           : null,
         theme: themeStore.theme,
+        locale: locale.value,
         callRpc: (method: string, params?: any) => pluginStore.callRpc(p.id, method, params),
         showNotification: (type: string, message: string) => {
           console.log(`[Plugin ${p.id}] [${type}] ${message}`);
@@ -108,9 +119,12 @@ async function loadAndMountPlugin() {
       customEl.dispatchEvent(
         new CustomEvent('mop:theme', { detail: { theme: themeStore.theme } })
       );
+      customEl.dispatchEvent(
+        new CustomEvent('mop:locale', { detail: { locale: locale.value } })
+      );
     }
   } catch (err: any) {
-    errorMessage.value = `プラグイン UI の読み込みに失敗しました: ${err.message || String(err)}`;
+    errorMessage.value = tr('プラグイン UI の読み込みに失敗しました: {0}', { 0: (err.message || String(err)) });
   } finally {
     loading.value = false;
   }
@@ -139,6 +153,13 @@ watch(
     loadAndMountPlugin();
   }
 );
+
+watch(
+  () => locale.value,
+  (nextLocale) => {
+    syncContextLocale(nextLocale);
+  }
+);
 </script>
 
 <template>
@@ -148,10 +169,10 @@ watch(
         <div class="plugin-view-title">
           <router-link :to="backTarget" class="btn btn-ghost btn-sm" id="btn-back-plugins">
             <AppIcon name="chevron-left" :size="15" />
-            戻る
+            {{ tr('戻る') }}
           </router-link>
           <div v-if="plugin" class="plugin-name-group">
-            <h1 class="plugin-view-name">{{ plugin.name }}</h1>
+            <h1 class="plugin-view-name">{{ localizedPluginName(plugin) }}</h1>
             <span class="version-tag">v{{ plugin.version }}</span>
           </div>
         </div>
@@ -162,7 +183,7 @@ watch(
           @click="reloadPluginUi"
         >
           <AppIcon name="refresh" :size="14" />
-          再読み込み
+          {{ tr('再読み込み') }}
         </button>
       </div>
 
@@ -173,7 +194,7 @@ watch(
 
       <div v-if="loading" class="loading-state">
         <div class="spinner"></div>
-        <p>プラグイン UI を読み込み中...</p>
+        <p>{{ tr('プラグイン UI を読み込み中...') }}</p>
       </div>
 
       <div ref="containerRef" id="plugin-custom-element-mount" class="plugin-mount-point"></div>

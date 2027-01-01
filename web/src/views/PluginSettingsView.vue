@@ -1,8 +1,13 @@
 <script setup lang="ts">
 
+import { locale, tr } from '../i18n';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { usePluginStore, SettingsDiff } from '../stores/plugins';
+import {
+  usePluginStore,
+  SettingsDiff,
+  localizedPluginName,
+} from '../stores/plugins';
 import AppShell from '../layouts/AppShell.vue';
 import PageHeader from '../components/PageHeader.vue';
 import AppIcon from '../components/AppIcon.vue';
@@ -12,6 +17,9 @@ import {
   defaultPaths,
   defaultString,
   parseSchema,
+  localizedSchemaTitle,
+  localizedSchemaPropTitle,
+  localizedSchemaPropDescription,
   type ParsedSchema,
   type SchemaProp,
 } from '../components/schemaForm';
@@ -44,7 +52,7 @@ const touched = ref<Record<string, boolean>>({});
 let loadSeq = 0;
 
 const schemaProps = computed<SchemaProp[]>(() => schemaParsed.value.props);
-const schemaTitle = computed(() => schemaParsed.value.title);
+const schemaTitle = computed(() => localizedSchemaTitle(schemaParsed.value, locale.value));
 const hasForm = computed(() => schemaParsed.value.valid && !schemaError.value);
 const dirty = computed(() => Object.keys(touched.value).some((k) => touched.value[k]));
 const hasDraftRows = computed(() => Object.keys(draftSettings.value).length > 0);
@@ -130,20 +138,20 @@ function buildFieldValue(prop: SchemaProp): any {
       const raw = (intModels.value[prop.key] ?? '').trim();
       if (raw === '') {
         if (prop.nullable) return null;
-        throw new Error(`「${prop.title}」(${prop.key}) は整数を入力してください`);
+        throw new Error(tr('「{0}」({1}) は整数を入力してください', { 0: localizedSchemaPropTitle(prop, locale.value), 1: prop.key }));
       }
       const n = Number(raw);
       if (!Number.isInteger(n)) {
-        throw new Error(`「${prop.title}」(${prop.key}) は整数を入力してください`);
+        throw new Error(tr('「{0}」({1}) は整数を入力してください', { 0: localizedSchemaPropTitle(prop, locale.value), 1: prop.key }));
       }
       if (prop.minimum !== undefined && n < prop.minimum) {
         throw new Error(
-          `「${prop.title}」(${prop.key}) は ${prop.minimum} 以上の値を入力してください`
+          tr('「{0}」({1}) は {2} 以上の値を入力してください', { 0: localizedSchemaPropTitle(prop, locale.value), 1: prop.key, 2: prop.minimum })
         );
       }
       if (prop.maximum !== undefined && n > prop.maximum) {
         throw new Error(
-          `「${prop.title}」(${prop.key}) は ${prop.maximum} 以下の値を入力してください`
+          tr('「{0}」({1}) は {2} 以下の値を入力してください', { 0: localizedSchemaPropTitle(prop, locale.value), 1: prop.key, 2: prop.maximum })
         );
       }
       return n;
@@ -182,7 +190,7 @@ function buildPayload(): Record<string, any> {
       val === '' ||
       (Array.isArray(val) && val.length === 0)
     ) {
-      throw new Error(`必須項目「${prop.title}」(${prop.key}) が未設定です`);
+      throw new Error(tr('必須項目「{0}」({1}) が未設定です', { 0: localizedSchemaPropTitle(prop, locale.value), 1: prop.key }));
     }
   }
   return out;
@@ -251,7 +259,7 @@ async function loadSettings() {
     base.value = clone(hasDraft ? draftSettings.value : appliedSettings.value);
   } catch (err: any) {
     if (seq !== loadSeq) return;
-    errorMessage.value = err.message || '設定の読み込みに失敗しました';
+    errorMessage.value = err.message || tr('設定の読み込みに失敗しました');
     settingsLoading.value = false;
     schemaLoading.value = false;
     return;
@@ -266,12 +274,12 @@ async function loadSettings() {
     schemaParsed.value = parsed;
     if (!parsed.valid) {
       schemaError.value =
-        'プラグインが返した config.schema を解釈できません。設定フォームを利用できないため、空の設定で上書きしないよう保存を無効にしています。';
+        tr('プラグインが返した config.schema を解釈できません。設定フォームを利用できないため、空の設定で上書きしないよう保存を無効にしています。');
     }
   } catch (err: any) {
     if (seq !== loadSeq) return;
     schemaError.value =
-      err.message || 'config.schema の取得に失敗しました。設定フォームを利用できないため、保存を無効にしています。';
+      err.message || tr('config.schema の取得に失敗しました。設定フォームを利用できないため、保存を無効にしています。');
   } finally {
     if (seq === loadSeq) {
       schemaLoading.value = false;
@@ -292,9 +300,9 @@ async function handleSaveDraft() {
     draftSettings.value = clone(payload);
     base.value = clone(payload);
     touched.value = {};
-    successMessage.value = '下書き設定を保存しました。Diff タブで差分を確認できます。';
+    successMessage.value = tr('下書き設定を保存しました。Diff タブで差分を確認できます。');
   } catch (err: any) {
-    errorMessage.value = err.message || '下書きの保存に失敗しました';
+    errorMessage.value = err.message || tr('下書きの保存に失敗しました');
   } finally {
     busy.value = false;
   }
@@ -307,7 +315,7 @@ async function handleApply() {
   busy.value = true;
   try {
     await pluginStore.applySettings(pluginId.value);
-    successMessage.value = '設定を適用しました。プラグインを再起動しています。';
+    successMessage.value = tr('設定を適用しました。プラグインを再起動しています。');
     draftSettings.value = {};
     diffData.value = null;
     touched.value = {};
@@ -316,7 +324,7 @@ async function handleApply() {
       void router.push('/plugins');
     }, 900);
   } catch (err: any) {
-    errorMessage.value = err.message || '設定の適用に失敗しました';
+    errorMessage.value = err.message || tr('設定の適用に失敗しました');
   } finally {
     busy.value = false;
   }
@@ -362,24 +370,24 @@ watch(pluginId, () => {
   <AppShell>
     <div class="page plugin-settings-page" id="plugin-settings-page">
       <PageHeader
-        :title="plugin ? `${plugin.name} の設定` : 'プラグイン設定'"
+        :title="plugin ? tr('{0} の設定', { 0: localizedPluginName(plugin) }) : tr('プラグイン設定')"
         :description="plugin ? `ID: ${plugin.id} · v${plugin.version}` : 'ID: ' + pluginId"
       >
         <template #actions>
           <router-link to="/plugins" class="btn btn-secondary btn-sm" id="btn-back-plugins">
             <AppIcon name="chevron-left" :size="15" />
-            プラグイン一覧へ
+            {{ tr('プラグイン一覧へ') }}
           </router-link>
         </template>
       </PageHeader>
 
       <div v-if="notFound" class="alert alert-error" role="alert">
         <AppIcon name="warning" :size="17" />
-        <span>プラグイン {{ pluginId }} が見つかりません。</span>
+        <span>{{ tr('プラグイン {0} が見つかりません。', { 0: pluginId }) }}</span>
       </div>
 
       <template v-else>
-        <div class="settings-tabs" role="tablist" aria-label="設定表示">
+        <div class="settings-tabs" role="tablist" :aria-label="tr('設定表示')">
           <button
             class="tab-btn"
             :class="{ active: activeTab === 'edit' }"
@@ -388,7 +396,7 @@ watch(pluginId, () => {
             @click="activeTab = 'edit'"
             id="tab-settings-edit"
           >
-            設定
+            {{ tr('設定') }}
           </button>
           <button
             class="tab-btn"
@@ -398,7 +406,7 @@ watch(pluginId, () => {
             @click="activeTab = 'diff'"
             id="tab-settings-diff"
           >
-            差分
+            {{ tr('差分') }}
             <span v-if="diffData?.items?.length" class="diff-count-badge">{{ diffData.items.length }}</span>
           </button>
         </div>
@@ -415,20 +423,20 @@ watch(pluginId, () => {
         <div v-if="activeTab === 'edit'" class="settings-panel">
           <div v-if="settingsLoading || schemaLoading" class="loading-state">
             <div class="spinner"></div>
-            <p>設定とスキーマを読み込み中...</p>
+            <p>{{ tr('設定とスキーマを読み込み中...') }}</p>
           </div>
 
           <div v-else-if="schemaError" class="schema-error" data-test="schema-error">
             <p>{{ schemaError }}</p>
             <p class="schema-error-note">
-              保存済みの下書きや適用済み設定は保持されます。空の設定で上書きしないよう保存を無効にしています。
+              {{ tr('保存済みの下書きや適用済み設定は保持されます。空の設定で上書きしないよう保存を無効にしています。') }}
             </p>
           </div>
 
           <template v-else>
             <h2 v-if="schemaTitle" class="schema-name">{{ schemaTitle }}</h2>
             <p v-if="!schemaProps.length" class="empty-fields" data-test="schema-empty">
-              編集可能な設定項目はありません。
+              {{ tr('編集可能な設定項目はありません。') }}
             </p>
 
             <div
@@ -439,26 +447,26 @@ watch(pluginId, () => {
             >
               <div class="field-label-row">
                 <label class="field-label" :for="prop.kind !== 'unsupported' ? fieldId(prop.key) : undefined">
-                  {{ prop.title }}
-                  <span v-if="prop.required" class="req-mark" title="必須項目">*</span>
+                  {{ localizedSchemaPropTitle(prop, locale) }}
+                  <span v-if="prop.required" class="req-mark" :title="tr('必須項目')">*</span>
                 </label>
-                <span v-if="prop.nullable" class="tag-nullable" data-test="nullable-tag">null 可</span>
+                <span v-if="prop.nullable" class="tag-nullable" data-test="nullable-tag">{{ tr('null 可') }}</span>
                 <span
                   v-else-if="prop.kind === 'unsupported'"
                   class="tag-unsupported"
                   data-test="unsupported-tag"
                 >
-                  非対応: {{ prop.rawType }}
+                  {{ tr('非対応:') }} {{  prop.rawType  }}
                 </span>
               </div>
 
-              <p v-if="prop.description" class="field-desc">{{ prop.description }}</p>
+              <p v-if="localizedSchemaPropDescription(prop, locale)" class="field-desc">{{ localizedSchemaPropDescription(prop, locale) }}</p>
               <p
                 v-if="prop.hasDefault && prop.kind !== 'boolean'"
                 class="field-default"
                 :data-test="`default-${prop.key}`"
               >
-                初期値: {{ prop.default === null ? 'null' : JSON.stringify(prop.default) }}
+                {{ tr('初期値:') }} {{  prop.default === null ? 'null' : JSON.stringify(prop.default)  }}
               </p>
 
               <template v-if="prop.kind === 'string'">
@@ -470,7 +478,7 @@ watch(pluginId, () => {
                   @input="onStringInput(prop.key, $event)"
                 />
                 <p v-if="prop.nullable" class="field-note" data-test="nullable-hint">
-                  空欄のまま保存すると未設定 (null) として保存されます。
+                  {{ tr('空欄のまま保存すると未設定 (null) として保存されます。') }}
                 </p>
               </template>
 
@@ -487,7 +495,7 @@ watch(pluginId, () => {
                   @input="onIntegerInput(prop.key, $event)"
                 />
                 <p v-if="prop.minimum !== undefined || prop.maximum !== undefined" class="field-note">
-                  範囲: {{ prop.minimum ?? '制限なし' }} 〜 {{ prop.maximum ?? '制限なし' }}
+                  {{ tr('範囲:') }} {{  prop.minimum ?? tr('制限なし')  }} 〜 {{  prop.maximum ?? tr('制限なし')  }}
                 </p>
               </template>
 
@@ -518,7 +526,7 @@ watch(pluginId, () => {
                   <button
                     type="button"
                     class="btn btn-secondary btn-sm btn-icon"
-                    :aria-label="`${prop.title} 行 ${i} を削除`"
+                    :aria-label="tr('{0} 行 {1} を削除', { 0: (prop.title), 1: (i) })"
                     :data-test="`btn-remove-${prop.key}-${i - 1}`"
                     @click="removePathRow(prop.key, i - 1)"
                   >
@@ -526,7 +534,7 @@ watch(pluginId, () => {
                   </button>
                 </div>
                 <p v-if="!(pathModels[prop.key] ?? []).length" class="field-note">
-                  項目がありません。必要な場合は追加してください。
+                  {{ tr('項目がありません。必要な場合は追加してください。') }}
                 </p>
                 <button
                   type="button"
@@ -535,17 +543,17 @@ watch(pluginId, () => {
                   @click="addPathRow(prop.key)"
                 >
                   <AppIcon name="plus" :size="14" />
-                  追加
+                  {{ tr('追加') }}
                 </button>
               </div>
 
               <div v-else class="field-unsupported" data-test="field-unsupported">
-                この項目はフォームで編集できません。保存時はそのまま保持されます。
+                {{ tr('この項目はフォームで編集できません。保存時はそのまま保持されます。') }}
               </div>
             </div>
 
             <div v-if="preservedKeys.length" class="preserved-keys" data-test="preserved-keys">
-              <div class="preserved-title">スキーマに含まれない保存キー (保持されます)</div>
+              <div class="preserved-title">{{ tr('スキーマに含まれない保存キー (保持されます)') }}</div>
               <ul class="preserved-list">
                 <li
                   v-for="k in preservedKeys"
@@ -561,7 +569,7 @@ watch(pluginId, () => {
         </div>
 
         <div v-else class="settings-panel">
-          <div v-if="!diffData?.items?.length" class="empty-diff">未適用の変更はありません。</div>
+          <div v-if="!diffData?.items?.length" class="empty-diff">{{ tr('未適用の変更はありません。') }}</div>
           <div v-else class="diff-list" id="settings-diff-list">
             <div
               v-for="item in diffData.items"
@@ -575,10 +583,10 @@ watch(pluginId, () => {
               </div>
               <div class="diff-values">
                 <div class="diff-old" data-test="diff-applied">
-                  - {{ (item.applied_value ?? item.old_value) !== undefined && (item.applied_value ?? item.old_value) !== null ? JSON.stringify(item.applied_value ?? item.old_value) : '(なし)' }}
+                  - {{  (item.applied_value ?? item.old_value) !== undefined && (item.applied_value ?? item.old_value) !== null ? JSON.stringify(item.applied_value ?? item.old_value) : tr('(なし)')  }}
                 </div>
                 <div class="diff-new" data-test="diff-draft">
-                  + {{ (item.draft_value ?? item.new_value) !== undefined && (item.draft_value ?? item.new_value) !== null ? JSON.stringify(item.draft_value ?? item.new_value) : '(削除)' }}
+                  + {{  (item.draft_value ?? item.new_value) !== undefined && (item.draft_value ?? item.new_value) !== null ? JSON.stringify(item.draft_value ?? item.new_value) : tr('(削除)')  }}
                 </div>
               </div>
             </div>
@@ -594,7 +602,7 @@ watch(pluginId, () => {
               @click="handleSaveDraft"
               id="btn-save-draft"
             >
-              下書き保存
+              {{ tr('下書き保存') }}
             </button>
             <button
               class="btn btn-primary"
@@ -602,11 +610,11 @@ watch(pluginId, () => {
               @click="handleApply"
               id="btn-apply-settings"
             >
-              設定を適用
+              {{ tr('設定を適用') }}
             </button>
           </div>
           <p class="footer-note">
-            下書きは保存後、適用するまで稼働中のプラグインには反映されません。適用するとプラグインが再起動します。
+            {{ tr('下書きは保存後、適用するまで稼働中のプラグインには反映されません。適用するとプラグインが再起動します。') }}
           </p>
         </div>
       </template>

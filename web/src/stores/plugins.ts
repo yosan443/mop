@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
+import { locale, t } from '../i18n';
+import { apiError, errorText } from '../apiError';
 
 export interface PluginPermission {
   plugin_id: string;
@@ -60,6 +62,12 @@ export interface PluginUiConfig {
   nav?: PluginNavConfig | null;
 }
 
+export interface PluginManifestI18n {
+  name?: string;
+  description?: string;
+  nav_title?: string;
+}
+
 export interface PluginManifest {
   id: string;
   name: string;
@@ -69,6 +77,7 @@ export interface PluginManifest {
   backend?: { exec: string } | null;
   capabilities?: Record<string, any>;
   description?: string;
+  i18n?: Record<string, PluginManifestI18n>;
 }
 
 export function parsePluginManifest(plugin: PluginItem): PluginManifest | null {
@@ -78,6 +87,32 @@ export function parsePluginManifest(plugin: PluginItem): PluginManifest | null {
   } catch {
     return null;
   }
+}
+
+
+export function localizedPluginValue(
+  plugin: PluginItem,
+  field: 'name' | 'description' | 'nav_title',
+  fallback: string,
+): string {
+  const manifest = parsePluginManifest(plugin);
+  const localized = manifest?.i18n?.[locale.value]?.[field];
+  return localized || fallback;
+}
+
+export function localizedPluginName(plugin: PluginItem): string {
+  const manifest = parsePluginManifest(plugin);
+  return localizedPluginValue(plugin, 'name', manifest?.name || plugin.name);
+}
+
+export function localizedPluginDescription(plugin: PluginItem): string {
+  const manifest = parsePluginManifest(plugin);
+  return localizedPluginValue(plugin, 'description', manifest?.description || '');
+}
+
+export function localizedPluginNavTitle(plugin: PluginItem): string {
+  const manifest = parsePluginManifest(plugin);
+  return localizedPluginValue(plugin, 'nav_title', manifest?.ui?.nav?.title || manifest?.name || plugin.name);
 }
 
 export function normalizePluginRoute(route: string): string {
@@ -127,13 +162,13 @@ export const usePluginStore = defineStore('plugins', () => {
     error.value = null;
     try {
       const res = await fetch('/api/v1/plugins');
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(`Failed to fetch plugins (${res.status})`);
+        throw apiError(res.status, data, 'プラグイン一覧の取得に失敗しました', 'Failed to load plugins');
       }
-      const data = await res.json();
-      plugins.value = data;
+      plugins.value = data as PluginItem[];
     } catch (err: any) {
-      error.value = err.message || 'プラグイン一覧の取得に失敗しました';
+      error.value = errorText(err, 'プラグイン一覧の取得に失敗しました', 'Failed to load plugins');
     } finally {
       loading.value = false;
     }
@@ -146,7 +181,7 @@ export const usePluginStore = defineStore('plugins', () => {
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error?.message || `有効化に失敗しました (${res.status})`);
+      throw apiError(res.status, errData, '有効化に失敗しました', 'Failed to enable the plugin');
     }
     await fetchPlugins();
     return await res.json();
@@ -159,7 +194,7 @@ export const usePluginStore = defineStore('plugins', () => {
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error?.message || `無効化に失敗しました (${res.status})`);
+      throw apiError(res.status, errData, '無効化に失敗しました', 'Failed to disable the plugin');
     }
     await fetchPlugins();
     return await res.json();
@@ -169,7 +204,7 @@ export const usePluginStore = defineStore('plugins', () => {
     const res = await fetch(`/api/v1/plugins/${encodeURIComponent(id)}/settings`);
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error?.message || `設定の取得に失敗しました (${res.status})`);
+      throw apiError(res.status, errData, '設定の取得に失敗しました', 'Failed to load settings');
     }
     return await res.json();
   }
@@ -182,7 +217,7 @@ export const usePluginStore = defineStore('plugins', () => {
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error?.message || `設定の保存に失敗しました (${res.status})`);
+      throw apiError(res.status, errData, '設定の保存に失敗しました', 'Failed to save settings');
     }
     return await res.json() as SettingsDiff;
   }
@@ -191,7 +226,7 @@ export const usePluginStore = defineStore('plugins', () => {
     const res = await fetch(`/api/v1/plugins/${encodeURIComponent(id)}/settings/diff`);
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error?.message || `差分の取得に失敗しました (${res.status})`);
+      throw apiError(res.status, errData, '差分の取得に失敗しました', 'Failed to load the diff');
     }
     return await res.json() as SettingsDiff;
   }
@@ -203,7 +238,7 @@ export const usePluginStore = defineStore('plugins', () => {
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error?.message || `設定の適用に失敗しました (${res.status})`);
+      throw apiError(res.status, errData, '設定の適用に失敗しました', 'Failed to apply settings');
     }
     await fetchPlugins();
     return await res.json();
@@ -222,11 +257,35 @@ export const usePluginStore = defineStore('plugins', () => {
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error?.message || `RPC呼び出しエラー (${res.status})`);
+      throw apiError(res.status, errData, 'RPC呼び出しエラー', 'RPC call failed');
     }
     const rpcRes = await res.json();
     if (rpcRes.error) {
-      throw new Error(rpcRes.error.message || JSON.stringify(rpcRes.error));
+      const rpcError = rpcRes.error as { code?: number; message?: string };
+      const raw = rpcError.message || JSON.stringify(rpcRes.error);
+      let prefix: string | null = null;
+      switch (rpcError.code) {
+        case -32600:
+          prefix = t('リクエストが不正です', 'Invalid request');
+          break;
+        case -32601:
+          prefix = t('この操作は利用できません', 'This operation is not available');
+          break;
+        case -32602:
+          prefix = t('パラメータが不正です', 'Invalid parameters');
+          break;
+        case -32603:
+          prefix = t('プラグイン内部でエラーが発生しました', 'Plugin internal error');
+          break;
+        default:
+          if (typeof rpcError.code === 'number' && rpcError.code <= -32000 && rpcError.code >= -32099) {
+            prefix = t('プラグインでエラーが発生しました', 'Plugin error');
+          }
+      }
+      if (!prefix) {
+        throw new Error(raw);
+      }
+      throw new Error(`${prefix}${t('（詳細: ', ' (details: ')}${raw}${t('）', ')')}`);
     }
     return rpcRes.result;
   }
@@ -236,13 +295,13 @@ export const usePluginStore = defineStore('plugins', () => {
     error.value = null;
     try {
       const res = await fetch('/api/v1/plugins/refresh', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(`Failed to refresh plugins (${res.status})`);
+        throw apiError(res.status, data, 'プラグイン再スキャンに失敗しました', 'Failed to rescan plugins');
       }
-      const data = await res.json();
-      plugins.value = data;
+      plugins.value = data as PluginItem[];
     } catch (err: any) {
-      error.value = err.message || 'プラグイン再スキャンに失敗しました';
+      error.value = errorText(err, 'プラグイン再スキャンに失敗しました', 'Failed to rescan plugins');
     } finally {
       loading.value = false;
     }

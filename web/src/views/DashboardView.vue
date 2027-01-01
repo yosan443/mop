@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t, tr } from '../i18n';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useAuthStore } from '../stores/auth';
 import { useResourceStore, Resource } from '../stores/resources';
@@ -6,7 +7,14 @@ import ConfirmActionModal from '../components/ConfirmActionModal.vue';
 import AppShell from '../layouts/AppShell.vue';
 import PageHeader from '../components/PageHeader.vue';
 import AppIcon from '../components/AppIcon.vue';
-import { usePluginStore, parsePluginManifest, pluginPrimaryRoute } from '../stores/plugins';
+import {
+  usePluginStore,
+  parsePluginManifest,
+  pluginPrimaryRoute,
+  localizedPluginName,
+  localizedPluginDescription,
+  localizedPluginNavTitle,
+} from '../stores/plugins';
 
 const authStore = useAuthStore();
 const resourceStore = useResourceStore();
@@ -32,12 +40,12 @@ const pluginShortcuts = computed(() => {
       if (!route) return null;
       return {
         id: plugin.id,
-        name: manifest?.name ?? plugin.name,
+        name: localizedPluginName(plugin),
         version: plugin.version,
         route,
-        navTitle: manifest?.ui?.nav?.title ?? manifest?.name ?? plugin.name,
+        navTitle: localizedPluginNavTitle(plugin),
         icon: manifest?.ui?.nav?.icon ?? 'plugins',
-        description: manifest?.description ?? '',
+        description: localizedPluginDescription(plugin),
       };
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
@@ -108,7 +116,7 @@ const standardGroupedResources = computed(() => {
   const groups: Record<string, Resource[]> = {};
   for (const r of resourceStore.resources) {
     if (r.kind === 'compose_project' || r.kind === 'compose_service') continue;
-    const group = r.group_name || 'その他';
+    const group = r.group_name || tr('その他');
     if (!groups[group]) groups[group] = [];
     groups[group].push(r);
   }
@@ -199,7 +207,7 @@ async function handleActionConfirm() {
     const res = await resourceStore.executeAction(resId, action);
     actionBanner.value = {
       type: 'success',
-      text: `${displayName} の ${action} ジョブを受け付けました (Job ID: ${res.job_id})`,
+      text: tr('{0} の {1} ジョブを受け付けました (Job ID: {2})', { 0: (displayName), 1: (action), 2: (res.job_id) }),
     };
     setTimeout(() => {
       resourceStore.fetchResourceDetail(resId);
@@ -207,7 +215,7 @@ async function handleActionConfirm() {
   } catch (err: any) {
     actionBanner.value = {
       type: 'error',
-      text: err.message || '操作に失敗しました',
+      text: err.message || tr('操作に失敗しました'),
     };
   } finally {
     actionLoading.value = false;
@@ -228,11 +236,11 @@ onUnmounted(() => {
 <template>
   <AppShell>
     <div class="page">
-      <PageHeader title="概要" description="サーバー上のリソースと利用可能なツール" />
+      <PageHeader :title="tr('概要')" :description="tr('サーバー上のリソースと利用可能なツール')" />
 
       <div v-if="isFakeBackend" class="alert alert-warning" id="banner-fake-backend">
         <AppIcon name="warning" :size="17" />
-        <span><strong>テストモード:</strong> 現在モックバックエンドで動作しています。本番環境では使用しません。</span>
+        <span><strong>{{ tr('テストモード:') }}</strong> {{ tr('現在モックバックエンドで動作しています。本番環境では使用しません。') }}</span>
       </div>
 
       <div
@@ -248,17 +256,17 @@ onUnmounted(() => {
       <div v-if="summary.failed > 0" class="alert alert-error" role="alert">
         <AppIcon name="warning" :size="17" />
         <span>
-          {{ summary.failed }} 件のリソースが異常または縮退状態です。
+          {{  summary.failed  }} {{ tr('件のリソースが異常または縮退状態です。') }}
           <template v-if="abnormalResources.length">
-            {{ abnormalResources.map((r) => r.display_name || r.name).join('、') }}
+            {{ abnormalResources.map((r) => r.display_name || r.name).join(t('、', ', ')) }}
           </template>
         </span>
       </div>
 
       <section v-if="pluginShortcuts.length > 0" class="shortcuts-section" id="plugin-shortcuts">
         <div class="section-heading">
-          <h2 class="section-title">ツール</h2>
-          <router-link v-if="authStore.user?.role === 'admin'" to="/plugins">プラグイン管理</router-link>
+          <h2 class="section-title">{{ tr('ツール') }}</h2>
+          <router-link v-if="authStore.user?.role === 'admin'" to="/plugins">{{ tr('プラグイン管理') }}</router-link>
         </div>
         <div class="shortcut-grid">
           <router-link
@@ -280,29 +288,29 @@ onUnmounted(() => {
         </div>
       </section>
 
-      <section class="overview-strip" aria-label="リソース概要">
+      <section class="overview-strip" :aria-label="tr('リソース概要')">
         <div class="overview-item">
-          <span class="stat-label">リソース</span>
+          <span class="stat-label">{{ tr('リソース') }}</span>
           <span class="stat-val" id="stat-total">{{ summary.total }}</span>
         </div>
         <div class="overview-item stat-running">
-          <span class="stat-label">稼働中</span>
+          <span class="stat-label">{{ tr('稼働中') }}</span>
           <span class="stat-val" id="stat-running">{{ summary.running }}</span>
         </div>
         <div class="overview-item stat-stopped">
-          <span class="stat-label">停止中</span>
+          <span class="stat-label">{{ tr('停止中') }}</span>
           <span class="stat-val" id="stat-stopped">{{ summary.stopped }}</span>
         </div>
         <div class="overview-item stat-failed">
-          <span class="stat-label">要確認</span>
+          <span class="stat-label">{{ tr('要確認') }}</span>
           <span class="stat-val" id="stat-failed">{{ summary.failed }}</span>
         </div>
       </section>
 
       <section v-if="composeProjects.length > 0" class="resources-section" id="section-compose-projects">
         <div class="section-heading">
-          <h2 class="section-title">Docker Compose Projects</h2>
-          <span class="section-count">{{ composeProjects.length }} プロジェクト</span>
+          <h2 class="section-title">{{ tr('Docker Compose プロジェクト') }}</h2>
+          <span class="section-count">{{  composeProjects.length  }} {{ tr('プロジェクト') }}</span>
         </div>
 
         <div
@@ -322,7 +330,7 @@ onUnmounted(() => {
                   {{ statusText(resourceStore.details[proj.id]?.status) }}
                 </span>
                 <span v-if="getContainerCounts(proj)" class="badge badge-scope">
-                  {{ getContainerCounts(proj)?.managed }}/{{ getContainerCounts(proj)?.total }} managed
+                  {{ tr('{0}/{1} 管理対象', { 0: getContainerCounts(proj)?.managed ?? 0, 1: getContainerCounts(proj)?.total ?? 0 }) }}
                 </span>
               </div>
             </div>
@@ -332,7 +340,7 @@ onUnmounted(() => {
                 class="btn btn-sm btn-ghost"
                 :id="`btn-detail-${safeId(proj.id)}`"
               >
-                詳細・ログ
+                {{ tr('詳細・ログ') }}
               </router-link>
               <div v-if="isOperator" class="card-actions-footer">
                 <button
@@ -342,13 +350,13 @@ onUnmounted(() => {
                   :disabled="actionLoading"
                   @click="openAction(proj, 'restart')"
                 >
-                  再起動
+                  {{ tr('再起動') }}
                 </button>
               </div>
             </div>
           </div>
 
-          <div class="service-list" aria-label="サービス">
+          <div class="service-list" :aria-label="tr('サービス')">
             <div
               v-for="svc in composeServicesByProject[proj.name] || []"
               :key="svc.id"
@@ -366,9 +374,9 @@ onUnmounted(() => {
                     {{ statusText(resourceStore.details[svc.id]?.status) }}
                   </span>
                   <span v-if="!isManagedResource(svc)" class="badge badge-unmanaged" :id="`badge-unmanaged-${safeId(svc.id)}`">
-                    未管理
+                    {{ tr('未管理') }}
                   </span>
-                  <span v-else class="badge badge-managed">管理対象</span>
+                  <span v-else class="badge badge-managed">{{ tr('管理対象') }}</span>
                   <span v-if="getDependsOn(svc).length > 0" class="depends-row">
                     <span class="depends-label">depends_on:</span>
                     <span v-for="dep in getDependsOn(svc)" :key="dep" class="badge badge-dep">{{ dep }}</span>
@@ -381,7 +389,7 @@ onUnmounted(() => {
                   class="btn btn-xs btn-ghost"
                   :id="`btn-detail-${safeId(svc.id)}`"
                 >
-                  詳細
+                  {{ tr('詳細') }}
                 </router-link>
                 <div v-if="isOperator" class="card-actions-footer">
                   <template v-if="isManagedResource(svc)">
@@ -391,10 +399,10 @@ onUnmounted(() => {
                       :disabled="resourceStore.details[svc.id]?.status === 'running' && primaryActionFor(svc) === 'start'"
                       @click="openAction(svc, primaryActionFor(svc))"
                     >
-                      {{ primaryActionFor(svc) === 'start' ? '起動' : '再起動' }}
+                      {{  primaryActionFor(svc) === 'start' ? tr('起動') : tr('再起動')  }}
                     </button>
                   </template>
-                  <span v-else class="unmanaged-hint">mop.managed=true なし (保護中)</span>
+                  <span v-else class="unmanaged-hint">{{ tr('mop.managed=true なし (保護中)') }}</span>
                 </div>
               </div>
             </div>
@@ -429,11 +437,11 @@ onUnmounted(() => {
                   {{ statusText(resourceStore.details[r.id]?.status) }}
                 </span>
                 <span v-if="!isManagedResource(r)" class="badge badge-unmanaged" :id="`badge-unmanaged-${safeId(r.id)}`">
-                  未管理
+                  {{ tr('未管理') }}
                 </span>
                 <span class="resource-metrics">
-                  <span class="metric"><span class="metric-label">稼働</span>{{ formatUptime(resourceStore.details[r.id]?.uptime_secs) }}</span>
-                  <span class="metric"><span class="metric-label">メモリ</span>{{ formatBytes(resourceStore.details[r.id]?.memory_bytes) }}</span>
+                  <span class="metric"><span class="metric-label">{{ tr('稼働') }}</span>{{ formatUptime(resourceStore.details[r.id]?.uptime_secs) }}</span>
+                  <span class="metric"><span class="metric-label">{{ tr('メモリ') }}</span>{{ formatBytes(resourceStore.details[r.id]?.memory_bytes) }}</span>
                   <span class="metric"><span class="metric-label">CPU</span>{{ resourceStore.details[r.id]?.cpu_percent ? `${resourceStore.details[r.id].cpu_percent?.toFixed(1)}%` : '-' }}</span>
                 </span>
               </div>
@@ -444,7 +452,7 @@ onUnmounted(() => {
                 class="btn btn-sm btn-ghost"
                 :id="`btn-detail-${safeId(r.id)}`"
               >
-                詳細・ログ
+                {{ tr('詳細・ログ') }}
               </router-link>
               <div v-if="isOperator" class="card-actions-footer">
                 <template v-if="isManagedResource(r)">
@@ -454,10 +462,10 @@ onUnmounted(() => {
                     :disabled="actionLoading"
                     @click="openAction(r, primaryActionFor(r))"
                   >
-                    {{ primaryActionFor(r) === 'start' ? '起動' : '再起動' }}
+                    {{  primaryActionFor(r) === 'start' ? tr('起動') : tr('再起動')  }}
                   </button>
                 </template>
-                <span v-else class="unmanaged-hint">mop.managed=true なし (保護中)</span>
+                <span v-else class="unmanaged-hint">{{ tr('mop.managed=true なし (保護中)') }}</span>
               </div>
             </div>
           </div>

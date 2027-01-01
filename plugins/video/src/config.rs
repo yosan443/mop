@@ -104,6 +104,7 @@ impl VideoConfig {
         serde_json::json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "title": "VideoConfig",
+            "title_ja": "動画変換設定",
             "type": "object",
             "properties": {
                 "watch_dirs": {
@@ -111,34 +112,44 @@ impl VideoConfig {
                     "items": { "type": "string", "format": "path" },
                     "default": [DEFAULT_WATCH_DIR],
                     "title": "Watch directories",
-                    "description": "Directories monitored for incoming video files and archives"
+                    "description": "Directories monitored for incoming video files and archives",
+                    "title_ja": "監視ディレクトリ",
+                    "description_ja": "動画ファイルとアーカイブの受信を監視するディレクトリ"
                 },
                 "video_dir": {
                     "type": "string",
                     "format": "path",
                     "default": DEFAULT_VIDEO_DIR,
                     "title": "Video output directory",
-                    "description": "Destination directory for transcoded HEVC MP4 videos"
+                    "description": "Destination directory for transcoded HEVC MP4 videos",
+                    "title_ja": "動画出力ディレクトリ",
+                    "description_ja": "トランスコードした HEVC MP4 の保存先"
                 },
                 "work_dir": {
                     "type": "string",
                     "format": "path",
                     "default": DEFAULT_WORK_DIR,
                     "title": "Work directory",
-                    "description": "Temporary extraction and processing directory"
+                    "description": "Temporary extraction and processing directory",
+                    "title_ja": "作業ディレクトリ",
+                    "description_ja": "一時展開と処理を行うディレクトリ"
                 },
                 "workers": {
                     "type": "integer",
                     "minimum": 1,
                     "default": 1,
                     "title": "Workers",
-                    "description": "Number of concurrent transcode workers"
+                    "description": "Number of concurrent transcode workers",
+                    "title_ja": "並列数",
+                    "description_ja": "同時トランスコードワーカー数"
                 },
                 "preset": {
                     "type": "string",
                     "default": "medium",
                     "title": "x265 preset",
-                    "description": "x265 encoding preset (e.g. ultrafast, fast, medium, slow)"
+                    "description": "x265 encoding preset (e.g. ultrafast, fast, medium, slow)",
+                    "title_ja": "x265 プリセット",
+                    "description_ja": "x265 エンコードプリセット（ultrafast, fast, medium, slow など）"
                 },
                 "crf": {
                     "type": "integer",
@@ -146,37 +157,49 @@ impl VideoConfig {
                     "maximum": 51,
                     "default": 23,
                     "title": "CRF",
-                    "description": "Constant Rate Factor (0-51, lower means higher quality)"
+                    "description": "Constant Rate Factor (0-51, lower means higher quality)",
+                    "title_ja": "CRF",
+                    "description_ja": "Constant Rate Factor（0-51、小さいほど高画質）"
                 },
                 "delete_original": {
                     "type": "boolean",
                     "default": false,
                     "title": "Delete original",
-                    "description": "Delete source video after successful transcode"
+                    "description": "Delete source video after successful transcode",
+                    "title_ja": "元ファイルを削除",
+                    "description_ja": "トランスコード成功後に元の動画を削除する"
                 },
                 "overwrite": {
                     "type": "boolean",
                     "default": false,
                     "title": "Overwrite",
-                    "description": "Overwrite destination video if it already exists"
+                    "description": "Overwrite destination video if it already exists",
+                    "title_ja": "上書き",
+                    "description_ja": "既存の出力動画があれば上書きする"
                 },
                 "scan_on_start": {
                     "type": "boolean",
                     "default": true,
                     "title": "Scan on start",
-                    "description": "Scan watch_dirs on startup for existing videos"
+                    "description": "Scan watch_dirs on startup for existing videos",
+                    "title_ja": "起動時にスキャン",
+                    "description_ja": "起動時に watch_dirs を走査して既存の動画を処理する"
                 },
                 "manga_image_threshold": {
                     "type": "integer",
                     "default": 5,
                     "title": "Manga image threshold",
-                    "description": "Minimum image count to classify an archive as manga"
+                    "description": "Minimum image count to classify an archive as manga",
+                    "title_ja": "漫画判定の画像数しきい値",
+                    "description_ja": "アーカイブを漫画と判定する最小画像数"
                 },
                 "remove_macos_metadata": {
                     "type": "boolean",
                     "default": true,
                     "title": "Remove macOS metadata",
-                    "description": "Ignore macOS metadata files when classifying archives"
+                    "description": "Ignore macOS metadata files when classifying archives",
+                    "title_ja": "macOS メタデータを除外",
+                    "description_ja": "アーカイブ判別時に macOS メタデータファイルを無視する"
                 }
             }
         })

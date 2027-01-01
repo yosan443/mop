@@ -1,6 +1,6 @@
 id = "mop.download"
 name = "URL Downloader"
-version = "1.1.5"
+version = "1.2.0"
 api_version = "1"
 description = "Download files from HTTP/HTTPS URLs into a managed directory"
 
@@ -17,3 +17,8 @@ exec = "mop-plugin-download"
 jobs = ["download.url"]
 filesystem_write = ["/var/lib/mop/downloads"]
 network = true
+
+[i18n.ja]
+name = "URL ダウンローダー"
+description = "HTTP/HTTPS URL から管理ディレクトリへファイルをダウンロード"
+nav_title = "ダウンロード"

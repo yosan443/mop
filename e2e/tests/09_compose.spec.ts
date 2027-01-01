@@ -24,12 +24,12 @@ test.describe('Docker Compose Project, Services, and Protection E2E (M3)', () =>
     // 2. Compose プロジェクト media-stack とサービスの階層表示
     const composeSection = page.locator('#section-compose-projects');
     await expect(composeSection).toBeVisible();
-    await expect(composeSection).toContainText('Docker Compose Projects');
+    await expect(composeSection).toContainText('Docker Compose プロジェクト');
 
     const projectCard = page.locator('#resource-card-compose_project-media-stack');
     await expect(projectCard).toBeVisible();
     await expect(projectCard).toContainText('media-stack');
-    await expect(projectCard).toContainText('1/2 managed');
+    await expect(projectCard).toContainText('1/2 管理対象');
 
     const mangaWorkerCard = page.locator('#resource-card-compose_service-media-stack-manga-worker');
     await expect(mangaWorkerCard).toBeVisible();

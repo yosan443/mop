@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { locale, tr } from '../i18n';
+import { apiError, errorText } from '../apiError';
 import { ref, onMounted, computed } from 'vue';
 import { useAuthStore, type User, type UserRole } from '../stores/auth';
 import AppShell from '../layouts/AppShell.vue';
@@ -32,12 +34,12 @@ async function fetchUsers() {
   try {
     const res = await fetch('/api/v1/users', { credentials: 'include' });
     if (!res.ok) {
-      const data = await res.json();
-      throw new Error(data.error?.message || 'ユーザー一覧の取得に失敗しました');
+      const data = await res.json().catch(() => ({}));
+      throw apiError(res.status, data, 'ユーザー一覧の取得に失敗しました', 'Failed to load users');
     }
     users.value = await res.json();
   } catch (err: any) {
-    errorMessage.value = err.message;
+    errorMessage.value = errorText(err, 'ユーザー一覧の取得に失敗しました', 'Failed to load users');
   } finally {
     isLoading.value = false;
   }
@@ -46,11 +48,11 @@ async function fetchUsers() {
 async function handleCreateUser() {
   modalError.value = '';
   if (!newUsername.value.trim() || !newPassword.value) {
-    modalError.value = 'ユーザー名とパスワードを入力してください';
+    modalError.value = tr('ユーザー名とパスワードを入力してください');
     return;
   }
   if (newPassword.value.length < minPasswordLen.value) {
-    modalError.value = `パスワードは ${minPasswordLen.value} 文字以上である必要があります`;
+    modalError.value = tr('パスワードは {0} 文字以上である必要があります', { 0: (minPasswordLen.value) });
     return;
   }
 
@@ -68,16 +70,16 @@ async function handleCreateUser() {
     });
 
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error?.message || 'ユーザー作成に失敗しました');
+    if (!res.ok) throw apiError(res.status, data, 'ユーザー作成に失敗しました', 'Failed to create the user');
 
-    successMessage.value = `ユーザー ${data.username} を作成しました`;
+    successMessage.value = tr('ユーザー {0} を作成しました', { 0: (data.username) });
     showCreateModal.value = false;
     newUsername.value = '';
     newPassword.value = '';
     newRole.value = 'viewer';
     await fetchUsers();
   } catch (err: any) {
-    modalError.value = err.message;
+    modalError.value = errorText(err, 'ユーザー作成に失敗しました', 'Failed to create the user');
   } finally {
     isSubmitting.value = false;
   }
@@ -93,13 +95,13 @@ async function handleRoleChange(user: User, role: UserRole) {
       body: JSON.stringify({ role }),
     });
     if (!res.ok) {
-      const data = await res.json();
-      throw new Error(data.error?.message || 'ロール変更に失敗しました');
+      const data = await res.json().catch(() => ({}));
+      throw apiError(res.status, data, 'ロール変更に失敗しました', 'Failed to change the role');
     }
-    successMessage.value = `${user.username} のロールを ${roleLabel(role)} に変更しました`;
+    successMessage.value = tr('{0} のロールを {1} に変更しました', { 0: (user.username), 1: (roleLabel(role)) });
     await fetchUsers();
   } catch (err: any) {
-    errorMessage.value = err.message;
+    errorMessage.value = errorText(err, 'ロール変更に失敗しました', 'Failed to change the role');
   }
 }
 
@@ -113,21 +115,23 @@ async function handleToggleDisable(user: User) {
       body: JSON.stringify({ disabled }),
     });
     if (!res.ok) {
-      const data = await res.json();
-      throw new Error(data.error?.message || '状態変更に失敗しました');
+      const data = await res.json().catch(() => ({}));
+      throw apiError(res.status, data, '状態変更に失敗しました', 'Failed to change the status');
     }
-    successMessage.value = `${user.username} を${disabled ? '無効化' : '有効化'}しました`;
+    successMessage.value = disabled
+      ? tr('{0} を無効化しました', { 0: user.username })
+      : tr('{0} を有効化しました', { 0: user.username });
     await fetchUsers();
   } catch (err: any) {
-    errorMessage.value = err.message;
+    errorMessage.value = errorText(err, '状態変更に失敗しました', 'Failed to change the status');
   }
 }
 
 function roleLabel(role: string) {
   switch (role) {
-    case 'admin': return '管理者';
-    case 'operator': return '操作者';
-    case 'viewer': return '閲覧者';
+    case 'admin': return tr('管理者');
+    case 'operator': return tr('操作者');
+    case 'viewer': return tr('閲覧者');
     default: return role;
   }
 }
@@ -135,7 +139,7 @@ function roleLabel(role: string) {
 function formatDateTime(iso: string) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString('ja-JP', {
+  return d.toLocaleString(locale.value === 'ja' ? 'ja-JP' : 'en-US', {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -148,11 +152,11 @@ function formatDateTime(iso: string) {
 <template>
   <AppShell>
     <div class="page users-page">
-      <PageHeader title="ユーザー" description="アカウントと権限の管理">
+      <PageHeader :title="tr('ユーザー')" :description="tr('アカウントと権限の管理')">
         <template #actions>
           <button id="btn-open-create-user" class="btn btn-primary btn-sm" @click="showCreateModal = true">
             <AppIcon name="plus" :size="15" />
-            新規ユーザー
+            {{ tr('新規ユーザー') }}
           </button>
         </template>
       </PageHeader>
@@ -171,41 +175,41 @@ function formatDateTime(iso: string) {
         <table class="table" id="users-table">
           <thead>
             <tr>
-              <th>ユーザー名</th>
-              <th>ロール</th>
-              <th>状態</th>
-              <th>作成日時</th>
-              <th class="col-actions">操作</th>
+              <th>{{ tr('ユーザー名') }}</th>
+              <th>{{ tr('ロール') }}</th>
+              <th>{{ tr('状態') }}</th>
+              <th>{{ tr('作成日時') }}</th>
+              <th class="col-actions">{{ tr('操作') }}</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="isLoading">
-              <td colspan="5" class="table-message">読み込み中...</td>
+              <td colspan="5" class="table-message">{{ tr('読み込み中...') }}</td>
             </tr>
             <tr v-else-if="users.length === 0">
-              <td colspan="5" class="table-message">ユーザーがいません</td>
+              <td colspan="5" class="table-message">{{ tr('ユーザーがいません') }}</td>
             </tr>
             <tr v-for="u in users" :key="u.id" :id="`user-row-${u.username}`">
               <td>
                 <span class="username">{{ u.username }}</span>
-                <span v-if="u.id === currentUser?.id" class="badge badge-neutral self-badge">自分</span>
+                <span v-if="u.id === currentUser?.id" class="badge badge-neutral self-badge">{{ tr('自分') }}</span>
               </td>
               <td>
                 <select
                   class="input role-select"
                   :value="u.role"
                   :disabled="u.id === currentUser?.id"
-                  :aria-label="`${u.username} のロール`"
+                  :aria-label="tr('{0} のロール', { 0: (u.username) })"
                   @change="(e) => handleRoleChange(u, (e.target as HTMLSelectElement).value as UserRole)"
                 >
-                  <option value="admin">管理者</option>
-                  <option value="operator">操作者</option>
-                  <option value="viewer">閲覧者</option>
+                  <option value="admin">{{ tr('管理者') }}</option>
+                  <option value="operator">{{ tr('操作者') }}</option>
+                  <option value="viewer">{{ tr('閲覧者') }}</option>
                 </select>
               </td>
               <td>
-                <span v-if="u.disabled" class="badge badge-danger">無効</span>
-                <span v-else class="badge badge-success">有効</span>
+                <span v-if="u.disabled" class="badge badge-danger">{{ tr('無効') }}</span>
+                <span v-else class="badge badge-success">{{ tr('有効') }}</span>
               </td>
               <td class="date-cell">{{ formatDateTime(u.created_at) }}</td>
               <td class="col-actions">
@@ -214,9 +218,9 @@ function formatDateTime(iso: string) {
                   class="btn btn-secondary btn-xs"
                   @click="handleToggleDisable(u)"
                 >
-                  {{ u.disabled ? '有効化' : '無効化' }}
+                  {{  u.disabled ? tr('有効化') : tr('無効化')  }}
                 </button>
-                <span v-else class="self-note">変更不可</span>
+                <span v-else class="self-note">{{ tr('変更不可') }}</span>
               </td>
             </tr>
           </tbody>
@@ -227,8 +231,8 @@ function formatDateTime(iso: string) {
     <div v-if="showCreateModal" class="modal-backdrop" @click.self="showCreateModal = false" role="presentation">
       <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="create-user-title">
         <div class="modal-header">
-          <h3 class="modal-title" id="create-user-title">新規ユーザーを作成</h3>
-          <button class="btn-close" type="button" aria-label="閉じる" @click="showCreateModal = false">
+          <h3 class="modal-title" id="create-user-title">{{ tr('新規ユーザーを作成') }}</h3>
+          <button class="btn-close" type="button" :aria-label="tr('閉じる')" @click="showCreateModal = false">
             <AppIcon name="x" :size="18" />
           </button>
         </div>
@@ -240,7 +244,7 @@ function formatDateTime(iso: string) {
             </div>
 
             <div class="form-group">
-              <label class="form-label" for="new-username">ユーザー名</label>
+              <label class="form-label" for="new-username">{{ tr('ユーザー名') }}</label>
               <input
                 id="new-username"
                 v-model="newUsername"
@@ -253,33 +257,33 @@ function formatDateTime(iso: string) {
             </div>
 
             <div class="form-group">
-              <label class="form-label" for="new-password">パスワード</label>
+              <label class="form-label" for="new-password">{{ tr('パスワード') }}</label>
               <input
                 id="new-password"
                 v-model="newPassword"
                 type="password"
                 class="form-input"
-                :placeholder="`${minPasswordLen}文字以上`"
+                :placeholder="tr('{0}文字以上', { 0: (minPasswordLen) })"
                 required
                 autocomplete="new-password"
               />
-              <span class="form-help">{{ minPasswordLen }} 文字以上</span>
+              <span class="form-help">{{  minPasswordLen  }} {{ tr('文字以上') }}</span>
             </div>
 
             <div class="form-group">
-              <label class="form-label" for="new-role">ロール</label>
+              <label class="form-label" for="new-role">{{ tr('ロール') }}</label>
               <select id="new-role" v-model="newRole" class="input">
-                <option value="viewer">閲覧者 (状態とログの閲覧のみ)</option>
-                <option value="operator">操作者 (リソース操作とジョブ実行)</option>
-                <option value="admin">管理者 (すべての権限)</option>
+                <option value="viewer">{{ tr('閲覧者 (状態とログの閲覧のみ)') }}</option>
+                <option value="operator">{{ tr('操作者 (リソース操作とジョブ実行)') }}</option>
+                <option value="admin">{{ tr('管理者 (すべての権限)') }}</option>
               </select>
             </div>
           </div>
 
           <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" @click="showCreateModal = false">キャンセル</button>
+            <button type="button" class="btn btn-secondary" @click="showCreateModal = false">{{ tr('キャンセル') }}</button>
             <button id="btn-submit-new-user" type="submit" class="btn btn-primary" :disabled="isSubmitting">
-              {{ isSubmitting ? '作成中...' : '作成する' }}
+              {{  isSubmitting ? tr('作成中...') : tr('作成する')  }}
             </button>
           </div>
         </form>

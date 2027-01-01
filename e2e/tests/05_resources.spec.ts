@@ -27,23 +27,23 @@ test.describe('Dashboard Resource Cards & Grouping (M3)', () => {
     await expect(page.locator('#stat-stopped')).toHaveText('1');
 
     // 3. Verify Systemd and Docker cards
-    const caddyCard = page.locator('#resource-card-systemd-caddy-service');
-    await expect(caddyCard).toBeVisible();
-    await expect(caddyCard).toContainText('Caddy Web Server');
+    const demoApiCard = page.locator('#resource-card-systemd-demo-api-service');
+    await expect(demoApiCard).toBeVisible();
+    await expect(demoApiCard).toContainText('Demo API');
 
-    const komgaCard = page.locator('#resource-card-docker-komga');
-    await expect(komgaCard).toBeVisible();
-    await expect(komgaCard).toContainText('Komga Media Server');
+    const demoDbCard = page.locator('#resource-card-docker-demo-db');
+    await expect(demoDbCard).toBeVisible();
+    await expect(demoDbCard).toContainText('Demo Database');
 
     // 4. Verify Compose Projects section and hierarchical service display
     const composeSection = page.locator('#section-compose-projects');
     await expect(composeSection).toBeVisible();
-    await expect(composeSection).toContainText('Docker Compose Projects');
+    await expect(composeSection).toContainText('Docker Compose プロジェクト');
 
     const mediaStackProject = page.locator('#resource-card-compose_project-media-stack');
     await expect(mediaStackProject).toBeVisible();
     await expect(mediaStackProject).toContainText('media-stack');
-    await expect(mediaStackProject).toContainText('1/2 managed');
+    await expect(mediaStackProject).toContainText('1/2 管理対象');
 
     // Verify services under media-stack
     const mangaWorkerService = page.locator('#resource-card-compose_service-media-stack-manga-worker');

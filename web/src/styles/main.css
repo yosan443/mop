@@ -940,12 +940,43 @@ input[type="radio"] {
 
 /* Auth pages */
 .auth-page {
+  position: relative;
   min-height: 100vh;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 32px 20px;
   background: var(--mop-bg);
+}
+
+.auth-controls {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.auth-theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--mop-border);
+  border-radius: 5px;
+  background: var(--mop-surface-inset, transparent);
+  color: var(--mop-text-muted);
+  cursor: pointer;
+}
+
+.auth-theme-toggle:hover,
+.auth-theme-toggle:focus-visible {
+  color: var(--mop-text);
+  border-color: var(--mop-border-strong);
+  outline: none;
 }
 
 .auth-panel {

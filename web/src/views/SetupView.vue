@@ -4,6 +4,8 @@ import { useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import AuthLayout from '../layouts/AuthLayout.vue';
 import AppIcon from '../components/AppIcon.vue';
+import { t } from '../i18n';
+import { errorText } from '../apiError';
 
 const router = useRouter();
 const authStore = useAuthStore();
@@ -20,17 +22,21 @@ async function handleSetup() {
   errorMessage.value = '';
 
   if (!username.value.trim()) {
-    errorMessage.value = 'ユーザー名を入力してください';
+    errorMessage.value = t('ユーザー名を入力してください', 'Enter a username');
     return;
   }
 
   if (password.value.length < minPasswordLen.value) {
-    errorMessage.value = `パスワードは ${minPasswordLen.value} 文字以上である必要があります`;
+    errorMessage.value = t(
+      'パスワードは {min} 文字以上である必要があります',
+      'The password must be at least {min} characters long',
+      { min: minPasswordLen.value },
+    );
     return;
   }
 
   if (password.value !== confirmPassword.value) {
-    errorMessage.value = 'パスワードが一致しません';
+    errorMessage.value = t('パスワードが一致しません', 'The passwords do not match');
     return;
   }
 
@@ -39,7 +45,7 @@ async function handleSetup() {
     await authStore.register(username.value.trim(), password.value);
     await router.push('/');
   } catch (err: any) {
-    errorMessage.value = err.message || '初期セットアップに失敗しました';
+    errorMessage.value = errorText(err, '初期セットアップに失敗しました', 'Initial setup failed');
   } finally {
     isSubmitting.value = false;
   }
@@ -47,7 +53,7 @@ async function handleSetup() {
 </script>
 
 <template>
-  <AuthLayout title="初期セットアップ" description="最初の管理者アカウントを作成します">
+  <AuthLayout :title="t('初期セットアップ', 'Initial setup')" :description="t('最初の管理者アカウントを作成します', 'Create the first administrator account')">
     <div v-if="errorMessage" class="alert alert-error" id="setup-error" role="alert">
       <AppIcon name="warning" :size="17" />
       <span>{{ errorMessage }}</span>
@@ -55,7 +61,7 @@ async function handleSetup() {
 
     <form class="form-stack" @submit.prevent="handleSetup">
       <div class="form-group">
-        <label class="form-label" for="username">管理者ユーザー名</label>
+        <label class="form-label" for="username">{{ t('管理者ユーザー名', 'Administrator username') }}</label>
         <input
           id="username"
           v-model="username"
@@ -69,34 +75,34 @@ async function handleSetup() {
       </div>
 
       <div class="form-group">
-        <label class="form-label" for="password">パスワード</label>
+        <label class="form-label" for="password">{{ t('パスワード', 'Password') }}</label>
         <input
           id="password"
           v-model="password"
           type="password"
           class="form-input"
-          :placeholder="`${minPasswordLen}文字以上`"
+          :placeholder="t('{min}文字以上', 'At least {min} characters', { min: minPasswordLen })"
           required
           autocomplete="new-password"
         />
-        <span class="form-help">{{ minPasswordLen }} 文字以上</span>
+        <span class="form-help">{{ t('{min} 文字以上', 'At least {min} characters', { min: minPasswordLen }) }}</span>
       </div>
 
       <div class="form-group">
-        <label class="form-label" for="confirmPassword">パスワード (確認)</label>
+        <label class="form-label" for="confirmPassword">{{ t('パスワード (確認)', 'Confirm password') }}</label>
         <input
           id="confirmPassword"
           v-model="confirmPassword"
           type="password"
           class="form-input"
-          placeholder="パスワードを再入力"
+          :placeholder="t('パスワードを再入力', 'Enter the password again')"
           required
           autocomplete="new-password"
         />
       </div>
 
       <button id="btn-submit-setup" type="submit" class="btn btn-primary btn-block" :disabled="isSubmitting">
-        {{ isSubmitting ? '作成中...' : '管理者アカウントを作成して開始' }}
+        {{ isSubmitting ? t('作成中...', 'Creating...') : t('管理者アカウントを作成して開始', 'Create administrator account and start') }}
       </button>
     </form>
   </AuthLayout>

@@ -192,6 +192,7 @@ impl MangaConfig {
         serde_json::json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "title": "MangaConfig",
+            "title_ja": "漫画変換設定",
             "type": "object",
             "properties": {
                 "watch_dirs": {
@@ -199,42 +200,54 @@ impl MangaConfig {
                     "items": { "type": "string", "format": "path" },
                     "default": [DEFAULT_WATCH_DIR],
                     "title": "Watch directories",
-                    "description": "Directories monitored for incoming manga archives"
+                    "description": "Directories monitored for incoming manga archives",
+                    "title_ja": "監視ディレクトリ",
+                    "description_ja": "漫画アーカイブの受信を監視するディレクトリ"
                 },
                 "output_dir": {
                     "type": "string",
                     "format": "path",
                     "default": DEFAULT_OUTPUT_DIR,
                     "title": "Output directory",
-                    "description": "Destination directory for converted CBZ archives"
+                    "description": "Destination directory for converted CBZ archives",
+                    "title_ja": "出力ディレクトリ",
+                    "description_ja": "変換した CBZ アーカイブの保存先"
                 },
                 "unknown_dir": {
                     "type": "string",
                     "format": "path",
                     "default": DEFAULT_UNKNOWN_DIR,
                     "title": "Unknown directory",
-                    "description": "Destination directory for unrecognized files"
+                    "description": "Destination directory for unrecognized files",
+                    "title_ja": "未分類ディレクトリ",
+                    "description_ja": "判別できなかったファイルの保存先"
                 },
                 "work_dir": {
                     "type": "string",
                     "format": "path",
                     "default": DEFAULT_WORK_DIR,
                     "title": "Work directory",
-                    "description": "Temporary extraction and staging directory"
+                    "description": "Temporary extraction and staging directory",
+                    "title_ja": "作業ディレクトリ",
+                    "description_ja": "展開と一時処理を行うディレクトリ"
                 },
                 "publish_dir": {
                     "type": ["string", "null"],
                     "format": "path",
                     "default": null,
                     "title": "Publish directory",
-                    "description": "Optional destination for completed CBZ archives (e.g. a Komga library). When unset, completed archives stay in output_dir"
+                    "description": "Optional destination for completed CBZ archives (e.g. a media server library). When unset, completed archives stay in output_dir",
+                    "title_ja": "公開ディレクトリ",
+                    "description_ja": "完成した CBZ を置く任意のディレクトリ（メディアサーバーのライブラリなど）。未設定の場合、完成したアーカイブは output_dir に残ります"
                 },
                 "workers": {
                     "type": "integer",
                     "minimum": 1,
                     "default": 2,
                     "title": "Workers",
-                    "description": "Number of concurrent conversion threads"
+                    "description": "Number of concurrent conversion threads",
+                    "title_ja": "並列数",
+                    "description_ja": "同時変換スレッド数"
                 },
                 "webp_quality": {
                     "type": "integer",
@@ -242,113 +255,149 @@ impl MangaConfig {
                     "maximum": 100,
                     "default": 92,
                     "title": "WebP quality",
-                    "description": "Lossy WebP compression quality (1-100)"
+                    "description": "Lossy WebP compression quality (1-100)",
+                    "title_ja": "WebP 品質",
+                    "description_ja": "非可逆 WebP 圧縮品質 (1-100)"
                 },
                 "lossless": {
                     "type": "boolean",
                     "default": false,
                     "title": "Lossless",
-                    "description": "Encode images using lossless WebP compression"
+                    "description": "Encode images using lossless WebP compression",
+                    "title_ja": "可逆圧縮",
+                    "description_ja": "画像を可逆 WebP で圧縮する"
                 },
                 "images_only": {
                     "type": "boolean",
                     "default": false,
                     "title": "Images only",
-                    "description": "Drop non-image files from output CBZ"
+                    "description": "Drop non-image files from output CBZ",
+                    "title_ja": "画像のみ",
+                    "description_ja": "出力 CBZ から画像以外のファイルを除外する"
                 },
                 "keep_non_images": {
                     "type": "boolean",
                     "default": true,
                     "title": "Keep non-image files",
-                    "description": "Keep non-image files inside the output CBZ"
+                    "description": "Keep non-image files inside the output CBZ",
+                    "title_ja": "画像以外も保持",
+                    "description_ja": "出力 CBZ に画像以外のファイルを残す"
                 },
                 "remove_macos_metadata": {
                     "type": "boolean",
                     "default": true,
                     "title": "Remove macOS metadata",
-                    "description": "Ignore __MACOSX metadata files when classifying archives"
+                    "description": "Ignore __MACOSX metadata files when classifying archives",
+                    "title_ja": "macOS メタデータを除外",
+                    "description_ja": "アーカイブ判別時に __MACOSX メタデータを無視する"
                 },
                 "delete_original": {
                     "type": "boolean",
                     "default": false,
                     "title": "Delete original",
-                    "description": "Delete source archive after successful conversion"
+                    "description": "Delete source archive after successful conversion",
+                    "title_ja": "元ファイルを削除",
+                    "description_ja": "変換成功後に元のアーカイブを削除する"
                 },
                 "dry_run": {
                     "type": "boolean",
                     "default": false,
                     "title": "Dry run",
-                    "description": "Validate archives without writing output"
+                    "description": "Validate archives without writing output",
+                    "title_ja": "テスト実行",
+                    "description_ja": "出力を書き込まずにアーカイブを検証する"
                 },
                 "manga_image_threshold": {
                     "type": "integer",
                     "default": 5,
                     "title": "Manga image threshold",
-                    "description": "Minimum image count to classify an archive as manga"
+                    "description": "Minimum image count to classify an archive as manga",
+                    "title_ja": "漫画判定の画像数しきい値",
+                    "description_ja": "アーカイブを漫画と判定する最小画像数"
                 },
                 "overwrite": {
                     "type": "boolean",
                     "default": false,
                     "title": "Overwrite",
-                    "description": "Overwrite destination CBZ if it already exists"
+                    "description": "Overwrite destination CBZ if it already exists",
+                    "title_ja": "上書き",
+                    "description_ja": "既存の出力 CBZ があれば上書きする"
                 },
                 "series_subdir": {
                     "type": "boolean",
                     "default": true,
                     "title": "Series subdirectory",
-                    "description": "Place each series under its own subdirectory in the output"
+                    "description": "Place each series under its own subdirectory in the output",
+                    "title_ja": "シリーズ別サブディレクトリ",
+                    "description_ja": "シリーズごとに出力先のサブディレクトリへ分ける"
                 },
                 "split_volumes": {
                     "type": "boolean",
                     "default": true,
                     "title": "Split volumes",
-                    "description": "Split multi-volume archives into separate CBZ files"
+                    "description": "Split multi-volume archives into separate CBZ files",
+                    "title_ja": "巻ごとに分割",
+                    "description_ja": "複数巻をまとめたアーカイブを巻別の CBZ に分割する"
                 },
                 "dedupe_volumes": {
                     "type": "boolean",
                     "default": true,
                     "title": "Deduplicate volumes",
-                    "description": "Skip volumes that already exist in the output"
+                    "description": "Skip volumes that already exist in the output",
+                    "title_ja": "重複巻をスキップ",
+                    "description_ja": "出力に既に存在する巻をスキップする"
                 },
                 "max_nested_extract_depth": {
                     "type": "integer",
                     "minimum": 0,
                     "default": 3,
                     "title": "Max nested extract depth",
-                    "description": "Maximum depth for nested archive extraction"
+                    "description": "Maximum depth for nested archive extraction",
+                    "title_ja": "最大ネスト展開深度",
+                    "description_ja": "入れ子アーカイブを展開する最大の深さ"
                 },
                 "max_input_size_gib": {
                     "type": "integer",
                     "minimum": 0,
                     "default": 20,
                     "title": "Max input size (GiB)",
-                    "description": "Reject input archives larger than this many GiB"
+                    "description": "Reject input archives larger than this many GiB",
+                    "title_ja": "最大入力サイズ (GiB)",
+                    "description_ja": "これより大きい入力アーカイブを拒否する"
                 },
                 "max_extracted_size_gib": {
                     "type": "integer",
                     "minimum": 0,
                     "default": 100,
                     "title": "Max extracted size (GiB)",
-                    "description": "Refuse extraction when the decompressed size would exceed this many GiB"
+                    "description": "Refuse extraction when the decompressed size would exceed this many GiB",
+                    "title_ja": "最大展開サイズ (GiB)",
+                    "description_ja": "展開後のサイズがこの上限を超える場合は展開しない"
                 },
                 "max_file_count": {
                     "type": "integer",
                     "minimum": 0,
                     "default": 100000,
                     "title": "Max file count",
-                    "description": "Refuse extraction when the archive contains more than this many entries"
+                    "description": "Refuse extraction when the archive contains more than this many entries",
+                    "title_ja": "最大ファイル数",
+                    "description_ja": "アーカイブ内のエントリ数がこの上限を超える場合は展開しない"
                 },
                 "reject_symlinks": {
                     "type": "boolean",
                     "default": true,
                     "title": "Reject symlinks",
-                    "description": "Reject archives containing symbolic links"
+                    "description": "Reject archives containing symbolic links",
+                    "title_ja": "シンボリックリンクを拒否",
+                    "description_ja": "シンボリックリンクを含むアーカイブを拒否する"
                 },
                 "scan_on_start": {
                     "type": "boolean",
                     "default": true,
                     "title": "Scan on start",
-                    "description": "Scan watch_dirs on startup for existing files"
+                    "description": "Scan watch_dirs on startup for existing files",
+                    "title_ja": "起動時にスキャン",
+                    "description_ja": "起動時に watch_dirs を走査して既存ファイルを処理する"
                 }
             }
         })

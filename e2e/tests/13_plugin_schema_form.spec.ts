@@ -204,7 +204,7 @@ test.describe('M7: Schema-Driven Settings Form and Runtime Status Card', () => {
     // array of path strings -> row editor with add/remove
     await expect(page.locator('[data-test="btn-add-watch_dirs"]')).toBeVisible();
     await expect(page.locator('#plugin-settings-page')).toContainText(
-      'Directories monitored for incoming manga archives'
+      '漫画アーカイブの受信を監視するディレクトリ'
     );
 
     // schema metadata (description / default) is displayed

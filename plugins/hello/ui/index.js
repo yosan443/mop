@@ -2,10 +2,31 @@
  * Mop Hello Plugin UI - Web Component Custom Element
  * Completely isolated from host internals (no import of Vue, Pinia, or Vue Router).
  */
+
+const PLUGIN_MESSAGES_EN = {
+  'Hello プラグイン (mop.hello)': 'Hello Plugin (mop.hello)',
+  'サンドボックス内で動作する Custom Element プラグインの動作確認': 'Verify a Custom Element plugin running inside the sandbox',
+  'Ping ジョブを送信 (hello.ping)': 'Submit Ping job (hello.ping)',
+  'ヘルスチェック': 'Health check',
+  'プラグイン情報を照会': 'Inspect plugin metadata',
+  'RPC 出力': 'RPC output',
+  '準備完了。ボタンを押してプラグインバックエンドとの JSON-RPC 通信を確認してください。': 'Ready. Press a button to test JSON-RPC communication with the plugin backend.',
+  'Ping ジョブを送信中...': 'Submitting Ping job...',
+  'ジョブを送信しました:\n': 'Job submitted successfully:\n',
+  'ジョブの送信に失敗しました:\n': 'Failed to submit job:\n',
+  '診断を実行中...': 'Running doctor diagnosis...',
+  '診断結果:\n': 'Doctor response:\n',
+  '診断エラー:\n': 'Doctor error:\n',
+  'プラグイン情報を取得中...': 'Querying describe...',
+  'describe レスポンス:\n': 'Describe response:\n',
+  'describe エラー:\n': 'Describe error:\n',
+};
 class MopPluginHello extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
+    this._localeHandler = this.onLocaleChange.bind(this);
+    this._outputText = undefined;
     this._context = null;
     this._themeHandler = this.onThemeChange.bind(this);
   }
@@ -21,11 +42,13 @@ class MopPluginHello extends HTMLElement {
 
   connectedCallback() {
     window.addEventListener('mop:theme', this._themeHandler);
+    window.addEventListener('mop:locale', this._localeHandler);
     this.render();
   }
 
   disconnectedCallback() {
     window.removeEventListener('mop:theme', this._themeHandler);
+    window.removeEventListener('mop:locale', this._localeHandler);
   }
 
   onThemeChange(e) {
@@ -41,6 +64,86 @@ class MopPluginHello extends HTMLElement {
       root.setAttribute('data-theme', this._context.theme || 'dark');
     }
   }
+
+
+  get currentLocale() {
+    const raw = (this._context && this._context.locale) || document.documentElement.lang || (typeof navigator !== 'undefined' && navigator.language) || 'ja';
+    return String(raw).toLowerCase().startsWith('ja') ? 'ja' : 'en';
+  }
+
+  pick(ja, en) {
+    return this.currentLocale === 'ja' ? ja : en;
+  }
+
+  tr(ja, params) {
+    const template = this.currentLocale === 'en' ? (PLUGIN_MESSAGES_EN[ja] ?? ja) : ja;
+    return String(template).replace(/\{(\d+)\}/g, (match, index) => {
+      if (!params) return match;
+      const value = params[index] !== undefined ? params[index] : params[Number(index)];
+      return value !== undefined ? String(value) : match;
+    });
+  }
+
+  onLocaleChange(e) {
+    const next = e && e.detail && e.detail.locale;
+    if (next !== 'ja' && next !== 'en') return;
+    if (this._context) this._context.locale = next;
+    const state = this.captureUiState();
+    this.render();
+    this.restoreUiState(state);
+    this.afterLocaleRender();
+  }
+
+  captureUiState() {
+    const root = this.shadowRoot;
+    const fields = {};
+    if (root) {
+      root.querySelectorAll('input[id], textarea[id], select[id]').forEach((el) => {
+        if (el.type === 'file') return;
+        fields[el.id] = { value: el.value, checked: !!el.checked, type: el.type };
+      });
+    }
+    const doctor = root && root.getElementById('doctor-results');
+    const removeModal = root && root.getElementById('remove-modal');
+    return {
+      fields,
+      activeTab: this._activeTab,
+      doctor: doctor ? {
+        display: doctor.style.display,
+        statusHtml: root.getElementById('doctor-status-line')?.innerHTML || '',
+        checksHtml: root.getElementById('doctor-checks-list')?.innerHTML || '',
+      } : null,
+      removeOpen: !!(removeModal && removeModal.classList.contains('open')),
+    };
+  }
+
+  restoreUiState(state) {
+    if (!state || !this.shadowRoot) return;
+    for (const [id, saved] of Object.entries(state.fields || {})) {
+      const el = this.shadowRoot.getElementById(id);
+      if (!el) continue;
+      if (saved.type === 'checkbox' || saved.type === 'radio') el.checked = saved.checked;
+      else el.value = saved.value;
+    }
+    if (state.activeTab && typeof this.switchTab === 'function') this.switchTab(state.activeTab);
+    if (state.doctor) {
+      const box = this.shadowRoot.getElementById('doctor-results');
+      const status = this.shadowRoot.getElementById('doctor-status-line');
+      const checks = this.shadowRoot.getElementById('doctor-checks-list');
+      if (box) box.style.display = state.doctor.display;
+      if (status) status.innerHTML = state.doctor.statusHtml;
+      if (checks) checks.innerHTML = state.doctor.checksHtml;
+    }
+    if (state.removeOpen) {
+      const modal = this.shadowRoot.getElementById('remove-modal');
+      if (modal) modal.classList.add('open');
+      const torrent = this._pendingRemove && typeof this.findTorrent === 'function' ? this.findTorrent(this._pendingRemove) : null;
+      const nameEl = this.shadowRoot.getElementById('remove-modal-name');
+      if (torrent && nameEl) nameEl.textContent = torrent.name || torrent.info_hash || this._pendingRemove;
+    }
+  }
+
+  afterLocaleRender() {}
 
   render() {
     if (!this.shadowRoot) return;
@@ -152,20 +255,20 @@ class MopPluginHello extends HTMLElement {
         <div class="header">
           <span class="icon">H</span>
           <div class="title-group">
-            <h2>Hello Plugin (mop.hello)</h2>
-            <p>サンドボックス内で動作する Custom Element プラグインの動作確認</p>
+            <h2>${this.tr('Hello プラグイン (mop.hello)')}</h2>
+            <p>${this.tr('サンドボックス内で動作する Custom Element プラグインの動作確認')}</p>
           </div>
         </div>
 
         <div class="actions">
-          <button id="btn-ping">Ping ジョブを送信 (hello.ping)</button>
-          <button id="btn-doctor" class="secondary">ヘルスチェック</button>
-          <button id="btn-describe" class="secondary">プラグイン情報を照会</button>
+          <button id="btn-ping">${this.tr('Ping ジョブを送信 (hello.ping)')}</button>
+          <button id="btn-doctor" class="secondary">${this.tr('ヘルスチェック')}</button>
+          <button id="btn-describe" class="secondary">${this.tr('プラグイン情報を照会')}</button>
         </div>
 
         <div class="output-section">
-          <span class="output-label">RPC 出力</span>
-          <div id="output" class="output-box">準備完了。ボタンを押してプラグインバックエンドとの JSON-RPC 通信を確認してください。</div>
+          <span class="output-label">${this.tr('RPC 出力')}</span>
+          <div id="output" class="output-box">${this.tr('準備完了。ボタンを押してプラグインバックエンドとの JSON-RPC 通信を確認してください。')}</div>
         </div>
       </div>
     `;
@@ -173,56 +276,63 @@ class MopPluginHello extends HTMLElement {
     this.shadowRoot.getElementById('btn-ping')?.addEventListener('click', () => this.sendPing());
     this.shadowRoot.getElementById('btn-doctor')?.addEventListener('click', () => this.runDoctor());
     this.shadowRoot.getElementById('btn-describe')?.addEventListener('click', () => this.inspectMeta());
+    if (this._outputText !== undefined) this.setOutput(this._outputText);
+  }
+
+  setOutput(text) {
+    this._outputText = text;
+    const el = this.shadowRoot.getElementById('output');
+    if (el) el.textContent = text;
   }
 
   async sendPing() {
     const output = this.shadowRoot.getElementById('output');
     if (!this._context || !this._context.callRpc) {
-      if (output) output.textContent = 'Error: PluginContext or callRpc not provided by host';
+      if (output) output.textContent = this.pick('エラー: ホストから PluginContext または callRpc が提供されていません', 'Error: PluginContext or callRpc was not provided by the host');
       return;
     }
 
     try {
-      if (output) output.textContent = 'Submitting hello.ping job...';
+      if (output) output.textContent = this.tr('Ping ジョブを送信中...');
       const res = await this._context.callRpc('job.submit', {
         job_type: 'hello.ping',
-        payload: { message: 'Ping from UI' }
+        payload: { message: this.pick('UI から Ping', 'Ping from UI') }
       });
-      if (output) output.textContent = 'Job submitted successfully:\n' + JSON.stringify(res, null, 2);
+      if (output) output.textContent = this.tr('ジョブを送信しました:\n') + JSON.stringify(res, null, 2);
     } catch (e) {
-      if (output) output.textContent = 'Failed to submit job:\n' + (e.message || String(e));
+      if (output) output.textContent = this.tr('ジョブの送信に失敗しました:\n') + (e.message || String(e));
     }
   }
 
   async runDoctor() {
     const output = this.shadowRoot.getElementById('output');
     if (!this._context || !this._context.callRpc) {
-      if (output) output.textContent = 'Error: PluginContext not available';
+      if (output) output.textContent = this.pick('エラー: PluginContext が利用できません', 'Error: PluginContext is not available');
       return;
     }
 
     try {
-      if (output) output.textContent = 'Running doctor diagnosis...';
+      if (output) output.textContent = this.tr('診断を実行中...');
       const res = await this._context.callRpc('doctor', null);
-      if (output) output.textContent = 'Doctor response:\n' + JSON.stringify(res, null, 2);
+      if (output) output.textContent = this.tr('診断結果:\n') + JSON.stringify(res, null, 2);
     } catch (e) {
-      if (output) output.textContent = 'Doctor error:\n' + (e.message || String(e));
+      if (output) output.textContent = this.tr('診断エラー:\n') + (e.message || String(e));
     }
   }
 
   async inspectMeta() {
     const output = this.shadowRoot.getElementById('output');
     if (!this._context || !this._context.callRpc) {
-      if (output) output.textContent = 'Error: PluginContext not available';
+      if (output) output.textContent = this.pick('エラー: PluginContext が利用できません', 'Error: PluginContext is not available');
       return;
     }
 
     try {
-      if (output) output.textContent = 'Querying describe...';
+      if (output) output.textContent = this.tr('プラグイン情報を取得中...');
       const res = await this._context.callRpc('describe', null);
-      if (output) output.textContent = 'Describe response:\n' + JSON.stringify(res, null, 2);
+      if (output) output.textContent = this.tr('describe レスポンス:\n') + JSON.stringify(res, null, 2);
     } catch (e) {
-      if (output) output.textContent = 'Describe error:\n' + (e.message || String(e));
+      if (output) output.textContent = this.tr('describe エラー:\n') + (e.message || String(e));
     }
   }
 }

@@ -21,16 +21,16 @@ test.describe('Resource Actions & Confirmation Modal (M2)', () => {
       await page.waitForURL((url) => url.pathname === '/');
     }
 
-    // 2. Click restart on Caddy service card
-    const caddyCard = page.locator('#resource-card-systemd-caddy-service');
-    await expect(caddyCard).toBeVisible();
-    await page.click('#btn-restart-systemd-caddy-service');
+    // 2. Click restart on demo systemd service card
+    const demoApiCard = page.locator('#resource-card-systemd-demo-api-service');
+    await expect(demoApiCard).toBeVisible();
+    await page.click('#btn-restart-systemd-demo-api-service');
 
     // 3. Verify confirmation modal appears
     const modal = page.locator('.modal-content');
     await expect(modal).toBeVisible();
     await expect(modal).toContainText('リソース操作の確認');
-    await expect(modal).toContainText('systemd:caddy.service');
+    await expect(modal).toContainText('systemd:demo-api.service');
 
     // 4. Confirm restart
     await page.click('#btn-confirm-action');
@@ -41,8 +41,8 @@ test.describe('Resource Actions & Confirmation Modal (M2)', () => {
     await expect(page.locator('.alert-success')).toContainText('ジョブを受け付けました');
 
     // 6. Navigate to detail view and assert status transitions from restarting -> running
-    await page.click('#btn-detail-systemd-caddy-service');
-    await page.waitForURL((url) => url.pathname.includes('/resources/systemd:caddy.service') || url.pathname.includes('/resources/systemd%3Acaddy.service'));
+    await page.click('#btn-detail-systemd-demo-api-service');
+    await page.waitForURL((url) => url.pathname.includes('/resources/systemd:demo-api.service') || url.pathname.includes('/resources/systemd%3Ademo-api.service'));
 
     const statusBadge = page.locator('#detail-status-badge');
     await expect(statusBadge).toHaveText(/running|restarting/);

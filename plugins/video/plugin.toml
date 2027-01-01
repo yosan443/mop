@@ -1,6 +1,6 @@
 id = "mop.video"
 name = "Video Transcoding"
-version = "1.1.5"
+version = "1.2.0"
 api_version = "1"
 description = "Video transcode engine and directory watcher"
 
@@ -16,3 +16,8 @@ exec = "mop-plugin-video"
 [capabilities]
 jobs = ["video.convert", "video.batch", "video.inspect"]
 filesystem_write = ["/var/lib/mop/video"]
+
+[i18n.ja]
+name = "動画変換"
+description = "動画トランスコードとディレクトリ監視"
+nav_title = "動画"

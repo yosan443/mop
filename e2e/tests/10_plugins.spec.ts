@@ -45,9 +45,9 @@ async function runHelloPing(page: any) {
   await page.waitForURL('http://127.0.0.1:18999/hello');
   const customEl = page.locator('mop-plugin-hello');
   await expect(customEl).toBeVisible({ timeout: 10000 });
-  await expect(customEl).toContainText('Hello Plugin (mop.hello)');
+  await expect(customEl).toContainText('Hello プラグイン (mop.hello)');
   await customEl.locator('#btn-ping').click();
-  await expect(customEl.locator('#output')).toContainText('Job submitted successfully:', {
+  await expect(customEl.locator('#output')).toContainText('ジョブを送信しました:', {
     timeout: 10000,
   });
 }
@@ -74,8 +74,8 @@ test.describe('M7 Plugin Lifecycle: Auto-start, Schema Form Settings, and Consen
     await page.click('#btn-refresh-plugins');
     const pluginCard = page.locator('#plugin-card-mop-hello');
     await expect(pluginCard).toBeVisible({ timeout: 15000 });
-    await expect(pluginCard).toContainText('Hello Plugin');
-    await expect(pluginCard).toContainText('v1.1.5');
+    await expect(pluginCard).toContainText('Hello プラグイン');
+    await expect(pluginCard).toContainText('v1.2.0');
 
     // Auto-start: no consent modal / enable button needed for first-party plugins
     await waitPluginRunning(page, 'mop.hello');
@@ -150,7 +150,7 @@ test.describe('M7 Plugin Lifecycle: Auto-start, Schema Form Settings, and Consen
     const customEl = page.locator('mop-plugin-hello');
     await expect(customEl).toBeVisible({ timeout: 10000 });
     await customEl.locator('#btn-ping').click();
-    await expect(customEl.locator('#output')).toContainText('Job submitted successfully:', {
+    await expect(customEl.locator('#output')).toContainText('ジョブを送信しました:', {
       timeout: 10000,
     });
 

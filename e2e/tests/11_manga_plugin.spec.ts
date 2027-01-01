@@ -146,8 +146,8 @@ test.describe('M5/M7: Manga Plugin Full Lifecycle, Schema-Form Settings & Watche
     await page.click('#btn-refresh-plugins');
     const mangaCard = page.locator('#plugin-card-mop-manga');
     await expect(mangaCard).toBeVisible({ timeout: 15000 });
-    await expect(mangaCard).toContainText('Manga Conversion');
-    await expect(mangaCard).toContainText('v1.1.5');
+    await expect(mangaCard).toContainText('漫画変換');
+    await expect(mangaCard).toContainText('v1.2.0');
 
     await waitPluginRunning(page, 'mop.manga');
     await expect(page.locator('#btn-enable-mop-manga')).toHaveCount(0);
@@ -158,7 +158,7 @@ test.describe('M5/M7: Manga Plugin Full Lifecycle, Schema-Form Settings & Watche
 
     const customEl = page.locator('mop-plugin-manga');
     await expect(customEl).toBeVisible({ timeout: 10000 });
-    await expect(customEl).toContainText('Manga Plugin (mop.manga)');
+    await expect(customEl).toContainText('漫画プラグイン (mop.manga)');
 
     const doctorBtn = customEl.locator('#btn-run-doctor-header');
     await expect(doctorBtn).toBeVisible();
@@ -166,7 +166,7 @@ test.describe('M5/M7: Manga Plugin Full Lifecycle, Schema-Form Settings & Watche
 
     const doctorResults = customEl.locator('#doctor-results');
     await expect(doctorResults).toBeVisible({ timeout: 10000 });
-    await expect(doctorResults).toContainText('ok');
+    await expect(doctorResults).toContainText('正常');
     const outputBox = customEl.locator('#output');
     await expect(outputBox).toContainText('"status": "ok"', { timeout: 10000 });
 

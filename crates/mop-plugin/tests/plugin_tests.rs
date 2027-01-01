@@ -105,6 +105,12 @@ while True:
 
 /// Write a plugin fixture directory with the given manifest body and,
 /// optionally, an executable backend script.
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+}
+
 fn write_plugin(
     plugins_dir: &Path,
     id: &str,
@@ -112,17 +118,26 @@ fn write_plugin(
     manifest_toml: &str,
     backend_script: Option<&str>,
 ) {
-    let dir = plugins_dir.join(id).join(version);
+    let plugin_dir = plugins_dir.join(id);
+    let dir = plugin_dir.join(version);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("plugin.toml"), manifest_toml).unwrap();
+    // Fixture directories must not be group/world-writable regardless of the
+    // test runner's umask; trusted plugin provenance rejects writable trees.
+    #[cfg(unix)]
+    {
+        set_mode(plugins_dir, 0o755);
+        set_mode(&plugin_dir, 0o755);
+        set_mode(&dir, 0o755);
+    }
+    let manifest_path = dir.join("plugin.toml");
+    std::fs::write(&manifest_path, manifest_toml).unwrap();
+    #[cfg(unix)]
+    set_mode(&manifest_path, 0o644);
     if let Some(script) = backend_script {
         let script_path = dir.join("backend.py");
         std::fs::write(&script_path, script).unwrap();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755));
-        }
+        set_mode(&script_path, 0o755);
     }
 }
 
@@ -752,6 +767,12 @@ async fn test_crash_limit_auto_disable() {
     // Create a plugin that starts up, responds to initialize, and then immediately crashes
     let crash_dir = plugins_dir.join("com.example.crasher").join("0.1.0");
     std::fs::create_dir_all(&crash_dir).unwrap();
+    #[cfg(unix)]
+    {
+        set_mode(&plugins_dir, 0o755);
+        set_mode(&plugins_dir.join("com.example.crasher"), 0o755);
+        set_mode(&crash_dir, 0o755);
+    }
 
     let script_path = crash_dir.join("crasher.py");
     let script_content = r#"#!/usr/bin/env python3
@@ -812,7 +833,10 @@ exec = "crasher.py"
 
 [capabilities]
 "#;
-    std::fs::write(crash_dir.join("plugin.toml"), manifest_toml).unwrap();
+    let crash_manifest = crash_dir.join("plugin.toml");
+    std::fs::write(&crash_manifest, manifest_toml).unwrap();
+    #[cfg(unix)]
+    set_mode(&crash_manifest, 0o644);
 
     // Set crash limit to 3 crashes within 10 seconds
     let db_path = run_dir.join("test.db");

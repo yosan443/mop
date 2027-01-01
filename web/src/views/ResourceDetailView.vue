@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr } from '../i18n';
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useResourceStore } from '../stores/resources';
@@ -91,9 +92,9 @@ function formatUptime(secs?: number) {
   const days = Math.floor(secs / 86400);
   const hours = Math.floor((secs % 86400) / 3600);
   const mins = Math.floor((secs % 3600) / 60);
-  if (days > 0) return `${days}日 ${hours}時間 ${mins}分`;
-  if (hours > 0) return `${hours}時間 ${mins}分`;
-  return `${mins}分`;
+  if (days > 0) return tr('{0}日 {1}時間 {2}分', { 0: (days), 1: (hours), 2: (mins) });
+  if (hours > 0) return tr('{0}時間 {1}分', { 0: (hours), 1: (mins) });
+  return tr('{0}分', { 0: (mins) });
 }
 
 function openActionModal(action: 'start' | 'stop' | 'restart') {
@@ -110,7 +111,7 @@ async function handleActionConfirm() {
     const res = await resourceStore.executeAction(resourceId.value, pendingAction.value);
     actionMessage.value = {
       type: 'success',
-      text: `ジョブを受け付けました (Job ID: ${res.job_id})`,
+      text: tr('ジョブを受け付けました (Job ID: {0})', { 0: (res.job_id) }),
     };
     setTimeout(() => {
       resourceStore.fetchResourceDetail(resourceId.value);
@@ -118,7 +119,7 @@ async function handleActionConfirm() {
   } catch (err: any) {
     actionMessage.value = {
       type: 'error',
-      text: err.message || '操作に失敗しました',
+      text: err.message || tr('操作に失敗しました'),
     };
   } finally {
     actionLoading.value = false;
@@ -141,7 +142,7 @@ onUnmounted(() => {
       <div class="detail-nav">
         <button class="btn btn-ghost btn-sm" id="btn-back-dashboard" @click="router.push('/')">
           <AppIcon name="chevron-left" :size="15" />
-          概要に戻る
+          {{ tr('概要に戻る') }}
         </button>
       </div>
 
@@ -154,10 +155,10 @@ onUnmounted(() => {
               {{ detail?.status || 'unknown' }}
             </span>
             <span v-if="isManaged" class="badge badge-managed" id="badge-managed-status">
-              管理対象
+              {{ tr('管理対象') }}
             </span>
             <span v-else class="badge badge-unmanaged" id="badge-unmanaged-status">
-              未管理
+              {{ tr('未管理') }}
             </span>
           </div>
           <h1 class="resource-title" id="detail-resource-name">
@@ -174,7 +175,7 @@ onUnmounted(() => {
               :disabled="actionLoading || detail?.status === 'running'"
               @click="openActionModal('start')"
             >
-              起動
+              {{ tr('起動') }}
             </button>
             <button
               class="btn btn-secondary btn-sm"
@@ -182,7 +183,7 @@ onUnmounted(() => {
               :disabled="actionLoading || detail?.status === 'stopped'"
               @click="openActionModal('stop')"
             >
-              停止
+              {{ tr('停止') }}
             </button>
             <button
               class="btn btn-primary btn-sm"
@@ -190,12 +191,12 @@ onUnmounted(() => {
               :disabled="actionLoading"
               @click="openActionModal('restart')"
             >
-              再起動
+              {{ tr('再起動') }}
             </button>
           </template>
           <div v-else class="unmanaged-lock-badge" id="badge-unmanaged-locked">
             <AppIcon name="lock" :size="15" />
-            <span>未管理リソースは保護されているため操作できません</span>
+            <span>{{ tr('未管理リソースは保護されているため操作できません') }}</span>
           </div>
         </div>
       </section>
@@ -210,14 +211,14 @@ onUnmounted(() => {
         <span>{{ actionMessage.text }}</span>
       </div>
 
-      <section class="metrics-section" aria-label="リソース状態">
+      <section class="metrics-section" :aria-label="tr('リソース状態')">
         <dl class="metrics-list">
           <div class="metric-item">
-            <dt>稼働時間</dt>
+            <dt>{{ tr('稼働時間') }}</dt>
             <dd id="metric-uptime">{{ formatUptime(detail?.uptime_secs) }}</dd>
           </div>
           <div class="metric-item">
-            <dt>メモリ</dt>
+            <dt>{{ tr('メモリ') }}</dt>
             <dd id="metric-memory">{{ formatBytes(detail?.memory_bytes) }}</dd>
           </div>
           <div class="metric-item">
@@ -225,7 +226,7 @@ onUnmounted(() => {
             <dd id="metric-cpu">{{ detail?.cpu_percent ? `${detail.cpu_percent.toFixed(1)}%` : '-' }}</dd>
           </div>
           <div class="metric-item">
-            <dt>Active State</dt>
+            <dt>{{ tr('有効状態') }}</dt>
             <dd id="metric-active-state">{{ detail?.active_state || '-' }}</dd>
           </div>
         </dl>
@@ -236,25 +237,25 @@ onUnmounted(() => {
         class="section-panel"
         id="section-compose-detail"
       >
-        <h2 class="panel-title">Compose 構成</h2>
+        <h2 class="panel-title">{{ tr('Compose 構成') }}</h2>
 
         <div v-if="dependsOnList.length > 0" class="meta-row" id="row-depends-on">
-          <span class="meta-row-label">依存サービス</span>
+          <span class="meta-row-label">{{ tr('依存サービス') }}</span>
           <div class="dep-list">
             <span v-for="dep in dependsOnList" :key="dep" class="badge badge-dep">{{ dep }}</span>
           </div>
         </div>
 
         <div v-if="containersList.length > 0" class="meta-containers-block" id="block-containers-list">
-          <span class="meta-row-label">構成コンテナ</span>
+          <span class="meta-row-label">{{ tr('構成コンテナ') }}</span>
           <div class="table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>コンテナ名</th>
-                  <th>サービス</th>
-                  <th>ステータス</th>
-                  <th>管理状態</th>
+                  <th>{{ tr('コンテナ名') }}</th>
+                  <th>{{ tr('サービス') }}</th>
+                  <th>{{ tr('ステータス') }}</th>
+                  <th>{{ tr('管理状態') }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -265,8 +266,8 @@ onUnmounted(() => {
                     <span class="badge" :class="statusBadgeClass(c.status)">{{ c.status || 'running' }}</span>
                   </td>
                   <td>
-                    <span v-if="c.is_managed" class="badge badge-managed">管理対象</span>
-                    <span v-else class="badge badge-unmanaged">未管理 (保護)</span>
+                    <span v-if="c.is_managed" class="badge badge-managed">{{ tr('管理対象') }}</span>
+                    <span v-else class="badge badge-unmanaged">{{ tr('未管理 (保護)') }}</span>
                   </td>
                 </tr>
               </tbody>
@@ -276,7 +277,7 @@ onUnmounted(() => {
       </section>
 
       <section class="logs-section">
-        <h2 class="panel-title">ライブログ</h2>
+        <h2 class="panel-title">{{ tr('ライブログ') }}</h2>
         <LogViewer :resource-id="resourceId" />
       </section>
     </div>

@@ -516,16 +516,16 @@ async fn test_resources_and_actions_api() {
     let resources: Vec<Resource> = serde_json::from_slice(&body).unwrap();
     assert_eq!(resources.len(), 8);
     let names: Vec<&str> = resources.iter().map(|r| r.name.as_str()).collect();
-    assert!(names.contains(&"caddy.service"));
-    assert!(names.contains(&"nginx.service"));
-    assert!(names.contains(&"komga"));
+    assert!(names.contains(&"demo-api.service"));
+    assert!(names.contains(&"demo-worker.service"));
+    assert!(names.contains(&"demo-db"));
     assert!(names.contains(&"media-stack"));
     assert!(names.contains(&"manga-worker"));
     assert!(names.contains(&"db"));
 
     // 4. Get resource detail
     let detail_req = Request::builder()
-        .uri("/api/v1/resources/systemd:caddy.service")
+        .uri("/api/v1/resources/systemd:demo-api.service")
         .header(header::COOKIE, admin_cookie.clone())
         .body(Body::empty())
         .unwrap();
@@ -534,7 +534,7 @@ async fn test_resources_and_actions_api() {
 
     // 5. Get resource logs (systemd and compose service)
     let logs_req = Request::builder()
-        .uri("/api/v1/resources/systemd:caddy.service/logs?tail=10")
+        .uri("/api/v1/resources/systemd:demo-api.service/logs?tail=10")
         .header(header::COOKIE, admin_cookie.clone())
         .body(Body::empty())
         .unwrap();
@@ -590,7 +590,7 @@ async fn test_resources_and_actions_api() {
 
     let vi_act_req = Request::builder()
         .method("POST")
-        .uri("/api/v1/resources/systemd:caddy.service/actions")
+        .uri("/api/v1/resources/systemd:demo-api.service/actions")
         .header(header::COOKIE, vi_cookie.clone())
         .header(header::ORIGIN, "http://localhost")
         .header(header::CONTENT_TYPE, "application/json")
@@ -607,7 +607,7 @@ async fn test_resources_and_actions_api() {
     // 7. Admin executes action -> 202 Accepted + job_id
     let act_req = Request::builder()
         .method("POST")
-        .uri("/api/v1/resources/systemd:caddy.service/actions")
+        .uri("/api/v1/resources/systemd:demo-api.service/actions")
         .header(header::COOKIE, admin_cookie.clone())
         .header(header::ORIGIN, "http://localhost")
         .header(header::CONTENT_TYPE, "application/json")
@@ -628,7 +628,7 @@ async fn test_resources_and_actions_api() {
     // 7b. Attempt immediate concurrent action on the SAME resource while job is running -> 409 Conflict
     let concurrent_req = Request::builder()
         .method("POST")
-        .uri("/api/v1/resources/systemd:caddy.service/actions")
+        .uri("/api/v1/resources/systemd:demo-api.service/actions")
         .header(header::COOKIE, admin_cookie.clone())
         .header(header::ORIGIN, "http://localhost")
         .header(header::CONTENT_TYPE, "application/json")
@@ -711,6 +711,18 @@ async fn test_plugin_api_and_rbac_and_ui_serving() {
     let hello_dir = plugins_dir.join("mop.hello").join("0.1.0");
     let ui_dir = hello_dir.join("ui");
     std::fs::create_dir_all(&ui_dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for dir in [
+            &plugins_dir,
+            &plugins_dir.join("mop.hello"),
+            &hello_dir,
+            &ui_dir,
+        ] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
 
     let manifest_toml = r#"
 id = "mop.hello"
@@ -725,8 +737,14 @@ element = "mop-plugin-hello"
 [capabilities]
 jobs = ["hello.ping"]
 "#;
-    std::fs::write(hello_dir.join("plugin.toml"), manifest_toml).unwrap();
+    let manifest_path = hello_dir.join("plugin.toml");
+    std::fs::write(&manifest_path, manifest_toml).unwrap();
     std::fs::write(ui_dir.join("index.js"), "console.log('hello');").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&manifest_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
 
     let mut config = Config::default();
     config.plugins.dir = plugins_dir;
@@ -800,6 +818,17 @@ jobs = ["hello.ping"]
         .to_str()
         .unwrap()
         .to_string();
+
+    // Ensure discovery completed before listing (boot scan runs asynchronously).
+    let refresh_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/plugins/refresh")
+        .header(header::COOKIE, admin_cookie.clone())
+        .header(header::ORIGIN, "http://localhost")
+        .body(Body::empty())
+        .unwrap();
+    let refresh_res = app.clone().oneshot(refresh_req).await.unwrap();
+    assert_eq!(refresh_res.status(), StatusCode::OK);
 
     // 3. GET /api/v1/plugins (Viewer can list plugins)
     let list_req = Request::builder()
@@ -1534,8 +1563,8 @@ async fn test_job_history_delete_rbac_protections_and_audit() {
 #[tokio::test]
 async fn test_allowlist_candidate_apis_are_admin_only_and_metadata_only() {
     let mut config = Config::default();
-    config.resources.systemd.units = vec!["caddy.service".to_string()];
-    config.resources.docker.containers = vec!["komga".to_string()];
+    config.resources.systemd.units = vec!["demo-api.service".to_string()];
+    config.resources.docker.containers = vec!["demo-db".to_string()];
     let (app, _pool, _tmp) = setup_custom_app(config).await;
 
     let admin_cookie = register_first_admin_cookie(&app, "cand_admin").await;
@@ -1566,13 +1595,13 @@ async fn test_allowlist_candidate_apis_are_admin_only_and_metadata_only() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let systemd = systemd.as_array().unwrap();
-    let caddy = systemd
+    let demo_api = systemd
         .iter()
-        .find(|c| c["name"] == "caddy.service")
-        .expect("caddy candidate present");
-    assert_eq!(caddy["allowlisted"], true);
-    assert_eq!(caddy["description"], "Caddy Web Server");
-    assert_eq!(caddy["active_state"], "active");
+        .find(|c| c["name"] == "demo-api.service")
+        .expect("demo-api candidate present");
+    assert_eq!(demo_api["allowlisted"], true);
+    assert_eq!(demo_api["description"], "Demo API");
+    assert_eq!(demo_api["active_state"], "active");
     let mop_unit = systemd
         .iter()
         .find(|c| c["name"] == "mop.service")
@@ -1590,12 +1619,12 @@ async fn test_allowlist_candidate_apis_are_admin_only_and_metadata_only() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let docker = docker.as_array().unwrap();
-    let komga = docker
+    let demo_db = docker
         .iter()
-        .find(|c| c["name"] == "komga")
-        .expect("komga candidate present");
-    assert_eq!(komga["allowlisted"], true);
-    assert_eq!(komga["image"], "gotson/komga:latest");
+        .find(|c| c["name"] == "demo-db")
+        .expect("demo-db candidate present");
+    assert_eq!(demo_db["allowlisted"], true);
+    assert_eq!(demo_db["image"], "postgres:16");
     let postgres = docker
         .iter()
         .find(|c| c["name"] == "postgres")
@@ -1863,8 +1892,15 @@ async fn count_job_events_for_test(pool: &sqlx::SqlitePool, job_id: &str) -> i64
 }
 
 fn write_api_plugin(plugins_dir: &std::path::Path, id: &str, jobs: &[&str]) {
-    let dir = plugins_dir.join(id).join("1.0.0");
+    let plugin_dir = plugins_dir.join(id);
+    let dir = plugin_dir.join("1.0.0");
     std::fs::create_dir_all(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&plugin_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let jobs_list = jobs
         .iter()
         .map(|j| format!("\"{j}\""))
@@ -1884,7 +1920,13 @@ exec = "backend.py"
 jobs = [{jobs_list}]
 "#
     );
-    std::fs::write(dir.join("plugin.toml"), manifest_toml).unwrap();
+    let manifest_path = dir.join("plugin.toml");
+    std::fs::write(&manifest_path, manifest_toml).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&manifest_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
     let script_path = dir.join("backend.py");
     std::fs::write(&script_path, API_BACKEND_PY).unwrap();
     #[cfg(unix)]
@@ -1909,6 +1951,11 @@ async fn test_live_plugin_autoapproval_status_and_safe_apply() {
     let run_dir = tmp_dir.path().join("run");
     std::fs::create_dir_all(&plugins_dir).unwrap();
     std::fs::create_dir_all(&run_dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&plugins_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
     write_api_plugin(&plugins_dir, "mop.manga", &["manga.convert"]);
     write_api_plugin(&plugins_dir, "mop.video", &["video.transcode"]);

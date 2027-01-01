@@ -83,7 +83,12 @@ test.describe('Spec-aligned UI routes, host settings, backup and RBAC', () => {
     await mopRow.locator('button').click();
     await expect(mopRow.locator('button')).toHaveText('追加済み');
     await expect(mopRow.locator('button')).toBeDisabled();
-    await expect(page.locator('#cfg-systemd-units')).toHaveValue('mop.service');
+    const systemdSelected = page.locator('#systemd-selected-list');
+    await expect(systemdSelected).toContainText('mop.service');
+    await expect(systemdSelected.locator('.candidate-row')).toHaveCount(1);
+    await expect(page.locator('[id="btn-remove-systemd-mop.service"]')).toBeVisible();
+    await expect(page.locator('#polkit-command-panel')).toBeVisible();
+    await expect(page.locator('#polkit-command-text')).toContainText('polkit-rules');
     await expect(page.locator('#btn-save-host-config')).toBeEnabled();
 
     // Docker candidates: metadata-only discovery, search, and add to draft.
@@ -92,11 +97,16 @@ test.describe('Spec-aligned UI routes, host settings, backup and RBAC', () => {
     await expect(dockerPanel).toBeVisible({ timeout: 10000 });
     const dockerSearch = dockerPanel.locator('.candidate-search');
     await dockerSearch.fill('postgres');
-    const postgresRow = dockerPanel.locator('.candidate-row').filter({ hasText: 'postgres:16' });
+    const postgresRow = dockerPanel
+      .locator('.candidate-row')
+      .filter({ has: page.locator('.candidate-name', { hasText: /^postgres$/ }) });
     await expect(postgresRow).toContainText('exited');
     await postgresRow.locator('button').click();
     await expect(postgresRow.locator('button')).toHaveText('追加済み');
-    await expect(page.locator('#cfg-docker-containers')).toHaveValue('postgres');
+    const dockerSelected = page.locator('#docker-selected-list');
+    await expect(dockerSelected).toContainText('postgres');
+    await expect(dockerSelected.locator('.candidate-row')).toHaveCount(1);
+    await expect(page.locator('#btn-remove-docker-postgres')).toBeVisible();
 
     // Save the draft and apply through the existing host settings flow.
     await page.click('#btn-save-host-config');
@@ -122,7 +132,7 @@ test.describe('Spec-aligned UI routes, host settings, backup and RBAC', () => {
     const hello = page.locator('mop-plugin-hello');
     await expect(hello).toBeVisible({ timeout: 10000 });
     await hello.locator('#btn-ping').click();
-    await expect(hello.locator('#output')).toContainText('Job submitted successfully:', {
+    await expect(hello.locator('#output')).toContainText('ジョブを送信しました:', {
       timeout: 10000,
     });
 
@@ -164,7 +174,7 @@ test.describe('Spec-aligned UI routes, host settings, backup and RBAC', () => {
     await page.goto('/hello');
     await expect(hello).toBeVisible({ timeout: 10000 });
     await hello.locator('#btn-ping').click();
-    await expect(hello.locator('#output')).toContainText('Job submitted successfully:', {
+    await expect(hello.locator('#output')).toContainText('ジョブを送信しました:', {
       timeout: 10000,
     });
     const secondJobsRes = await page.request.get('/api/v1/jobs');
@@ -233,7 +243,7 @@ test.describe('Spec-aligned UI routes, host settings, backup and RBAC', () => {
     await page.waitForURL('http://127.0.0.1:18999/hello');
     const hello = page.locator('mop-plugin-hello');
     await expect(hello).toBeVisible({ timeout: 10000 });
-    await expect(hello).toContainText('Hello Plugin (mop.hello)');
+    await expect(hello).toContainText('Hello プラグイン (mop.hello)');
 
     await page.goto('/plugins/mop.hello');
     await expect(page.locator('#plugin-settings-page')).toBeVisible({ timeout: 10000 });

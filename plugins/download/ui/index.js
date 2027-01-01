@@ -3,12 +3,41 @@
  * Isolated from host internals (no import of Vue, Pinia, or Vue Router).
  * Context: { pluginId, apiBaseUrl, currentUser, theme, callRpc, showNotification }
  */
+
+const PLUGIN_MESSAGES_EN = {
+  'HTTP/HTTPS URL からファイルをダウンロードして保存します': 'Download files from HTTP/HTTPS URLs and save them locally',
+  'ダウンロードの実行には operator 以上の権限が必要です。一覧の閲覧のみ可能です。': 'Downloading requires the operator role or higher. You can only view the list.',
+  'ダウンロード URL (http / https):': 'Download URL (http / https):',
+  'ファイル名 (任意、省略時はサーバー/URL から決定):': 'File name (optional; determined from the server or URL when omitted):',
+  'ダウンロード開始': 'Start download',
+  'ダウンロードジョブ': 'Download jobs',
+  '更新': 'Refresh',
+  'ジョブを読み込み中...': 'Loading jobs...',
+  '実行結果 / エラー': 'Result / error',
+  '準備完了。URL を入力してダウンロードを開始してください。': 'Ready. Enter a URL to start a download.',
+  'エラー: ダウンロードの実行には operator 以上の権限が必要です': 'Error: downloading requires the operator role or higher',
+  'エラー: ダウンロード URL を入力してください': 'Error: enter a download URL',
+  'download.url ジョブを送信中...': 'Submitting download.url job...',
+  'ジョブ送信完了:\n': 'Job submitted successfully:\n',
+  'download.url ジョブを送信しました': 'Submitted the download.url job',
+  'ジョブ送信エラー:\n': 'Failed to submit job:\n',
+  'キャンセル': 'Cancel',
+  'ジョブ {0} のキャンセルを要求しました': 'Requested cancellation of job {0}',
+  'キャンセルエラー:\n': 'Cancellation error:\n',
+  'ジョブ一覧の取得に失敗しました: {0}': 'Failed to load jobs: {0}',
+  'ダウンロードジョブはまだありません': 'No download jobs yet',
+  '処理待ち...': 'Waiting to process...',
+  '(URL 不明)': '(unknown URL)',
+  'ジョブ ID: {0} / 作成者: {1} / {2}': 'Job ID: {0} / Created by: {1} / {2}',
+};
 const DOWNLOAD_POLL_INTERVAL_MS = 5000;
 
 class MopPluginDownload extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
+    this._localeHandler = this.onLocaleChange.bind(this);
+    this._outputText = undefined;
     this._context = null;
     this._themeHandler = this.onThemeChange.bind(this);
     this._visibilityHandler = this.onVisibilityChange.bind(this);
@@ -32,6 +61,7 @@ class MopPluginDownload extends HTMLElement {
 
   connectedCallback() {
     window.addEventListener('mop:theme', this._themeHandler);
+    window.addEventListener('mop:locale', this._localeHandler);
     document.addEventListener('visibilitychange', this._visibilityHandler);
     this.render();
     this.startPolling();
@@ -39,6 +69,7 @@ class MopPluginDownload extends HTMLElement {
 
   disconnectedCallback() {
     window.removeEventListener('mop:theme', this._themeHandler);
+    window.removeEventListener('mop:locale', this._localeHandler);
     document.removeEventListener('visibilitychange', this._visibilityHandler);
     this.stopPolling();
   }
@@ -86,6 +117,88 @@ class MopPluginDownload extends HTMLElement {
       clearInterval(this._pollTimer);
       this._pollTimer = null;
     }
+  }
+
+
+  get currentLocale() {
+    const raw = (this._context && this._context.locale) || document.documentElement.lang || (typeof navigator !== 'undefined' && navigator.language) || 'ja';
+    return String(raw).toLowerCase().startsWith('ja') ? 'ja' : 'en';
+  }
+
+  pick(ja, en) {
+    return this.currentLocale === 'ja' ? ja : en;
+  }
+
+  tr(ja, params) {
+    const template = this.currentLocale === 'en' ? (PLUGIN_MESSAGES_EN[ja] ?? ja) : ja;
+    return String(template).replace(/\{(\d+)\}/g, (match, index) => {
+      if (!params) return match;
+      const value = params[index] !== undefined ? params[index] : params[Number(index)];
+      return value !== undefined ? String(value) : match;
+    });
+  }
+
+  onLocaleChange(e) {
+    const next = e && e.detail && e.detail.locale;
+    if (next !== 'ja' && next !== 'en') return;
+    if (this._context) this._context.locale = next;
+    const state = this.captureUiState();
+    this.render();
+    this.restoreUiState(state);
+    this.afterLocaleRender();
+  }
+
+  captureUiState() {
+    const root = this.shadowRoot;
+    const fields = {};
+    if (root) {
+      root.querySelectorAll('input[id], textarea[id], select[id]').forEach((el) => {
+        if (el.type === 'file') return;
+        fields[el.id] = { value: el.value, checked: !!el.checked, type: el.type };
+      });
+    }
+    const doctor = root && root.getElementById('doctor-results');
+    const removeModal = root && root.getElementById('remove-modal');
+    return {
+      fields,
+      activeTab: this._activeTab,
+      doctor: doctor ? {
+        display: doctor.style.display,
+        statusHtml: root.getElementById('doctor-status-line')?.innerHTML || '',
+        checksHtml: root.getElementById('doctor-checks-list')?.innerHTML || '',
+      } : null,
+      removeOpen: !!(removeModal && removeModal.classList.contains('open')),
+    };
+  }
+
+  restoreUiState(state) {
+    if (!state || !this.shadowRoot) return;
+    for (const [id, saved] of Object.entries(state.fields || {})) {
+      const el = this.shadowRoot.getElementById(id);
+      if (!el) continue;
+      if (saved.type === 'checkbox' || saved.type === 'radio') el.checked = saved.checked;
+      else el.value = saved.value;
+    }
+    if (state.activeTab && typeof this.switchTab === 'function') this.switchTab(state.activeTab);
+    if (state.doctor) {
+      const box = this.shadowRoot.getElementById('doctor-results');
+      const status = this.shadowRoot.getElementById('doctor-status-line');
+      const checks = this.shadowRoot.getElementById('doctor-checks-list');
+      if (box) box.style.display = state.doctor.display;
+      if (status) status.innerHTML = state.doctor.statusHtml;
+      if (checks) checks.innerHTML = state.doctor.checksHtml;
+    }
+    if (state.removeOpen) {
+      const modal = this.shadowRoot.getElementById('remove-modal');
+      if (modal) modal.classList.add('open');
+      const torrent = this._pendingRemove && typeof this.findTorrent === 'function' ? this.findTorrent(this._pendingRemove) : null;
+      const nameEl = this.shadowRoot.getElementById('remove-modal-name');
+      if (torrent && nameEl) nameEl.textContent = torrent.name || torrent.info_hash || this._pendingRemove;
+    }
+  }
+
+  afterLocaleRender() {
+    if (this._jobsLoaded) this.renderJobs();
   }
 
   render() {
@@ -344,44 +457,45 @@ class MopPluginDownload extends HTMLElement {
           <div class="title-group">
             <span class="icon">D</span>
             <div>
-              <h2>URL Downloader (mop.download)</h2>
-              <p>HTTP/HTTPS URL からファイルをダウンロードして保存します</p>
+              <h2>${this.pick('URL ダウンローダー (mop.download)', 'URL Downloader (mop.download)')}</h2>
+              <p>${this.tr('HTTP/HTTPS URL からファイルをダウンロードして保存します')}</p>
             </div>
           </div>
         </div>
 
-        ${operable ? '' : '<div class="notice" data-test="download-permission-notice">ダウンロードの実行には operator 以上の権限が必要です。一覧の閲覧のみ可能です。</div>'}
+        ${operable ? '' : '<div class="notice" data-test="download-permission-notice">' + this.tr('ダウンロードの実行には operator 以上の権限が必要です。一覧の閲覧のみ可能です。') + '</div>'}
 
         <div class="form-card">
           <div class="form-group">
-            <label for="download-url">ダウンロード URL (http / https):</label>
+            <label for="download-url">${this.tr('ダウンロード URL (http / https):')}</label>
             <input type="url" id="download-url" data-test="download-url" placeholder="https://example.com/archive.zip" ${operable ? '' : 'disabled'} />
           </div>
           <div class="form-group">
-            <label for="download-filename">ファイル名 (任意、省略時はサーバー/URL から決定):</label>
+            <label for="download-filename">${this.tr('ファイル名 (任意、省略時はサーバー/URL から決定):')}</label>
             <input type="text" id="download-filename" data-test="download-filename" placeholder="archive.zip" ${operable ? '' : 'disabled'} />
           </div>
           <div class="actions-row">
-            <button id="btn-download-submit" data-test="btn-download-submit" class="btn-primary" ${operable ? '' : 'disabled'}>ダウンロード開始</button>
+            <button id="btn-download-submit" data-test="btn-download-submit" class="btn-primary" ${operable ? '' : 'disabled'}>${this.tr('ダウンロード開始')}</button>
           </div>
         </div>
 
         <div class="jobs-header">
-          <h3>ダウンロードジョブ</h3>
-          <button id="btn-refresh-jobs" data-test="btn-refresh-jobs" class="btn-secondary">更新</button>
+          <h3>${this.tr('ダウンロードジョブ')}</h3>
+          <button id="btn-refresh-jobs" data-test="btn-refresh-jobs" class="btn-secondary">${this.tr('更新')}</button>
         </div>
         <div id="download-jobs" class="jobs-list" data-test="download-jobs">
-          <div class="empty">ジョブを読み込み中...</div>
+          <div class="empty">${this.tr('ジョブを読み込み中...')}</div>
         </div>
 
         <div class="output-section">
-          <p class="output-label">実行結果 / エラー</p>
-          <div id="output" class="output-box" data-test="download-output" role="status">準備完了。URL を入力してダウンロードを開始してください。</div>
+          <p class="output-label">${this.tr('実行結果 / エラー')}</p>
+          <div id="output" class="output-box" data-test="download-output" role="status">${this.tr('準備完了。URL を入力してダウンロードを開始してください。')}</div>
         </div>
       </div>
     `;
 
     this.bindEvents();
+    if (this._outputText !== undefined) this.setOutput(this._outputText);
   }
 
   bindEvents() {
@@ -400,17 +514,18 @@ class MopPluginDownload extends HTMLElement {
   }
 
   setOutput(text) {
+    this._outputText = text;
     const el = this.shadowRoot.getElementById('output');
     if (el) el.textContent = text;
   }
 
   async submitDownload() {
     if (!this._context || !this._context.callRpc) {
-      this.setOutput('Error: PluginContext or callRpc not available');
+      this.setOutput(this.pick('エラー: PluginContext または callRpc が利用できません', 'Error: PluginContext or callRpc is not available'));
       return;
     }
     if (!this.canOperate()) {
-      this.setOutput('エラー: ダウンロードの実行には operator 以上の権限が必要です');
+      this.setOutput(this.tr('エラー: ダウンロードの実行には operator 以上の権限が必要です'));
       return;
     }
     const urlInput = this.shadowRoot.getElementById('download-url');
@@ -418,29 +533,29 @@ class MopPluginDownload extends HTMLElement {
     const url = (urlInput?.value || '').trim();
     const filename = (filenameInput?.value || '').trim();
     if (!url) {
-      this.setOutput('エラー: ダウンロード URL を入力してください');
+      this.setOutput(this.tr('エラー: ダウンロード URL を入力してください'));
       return;
     }
 
     const button = this.shadowRoot.getElementById('btn-download-submit');
     if (button) button.disabled = true;
     try {
-      this.setOutput('download.url ジョブを送信中...');
+      this.setOutput(this.tr('download.url ジョブを送信中...'));
       const params = { url };
       if (filename) params.filename = filename;
       const res = await this._context.callRpc('job.submit', {
         job_type: 'download.url',
         params,
       });
-      this.setOutput('ジョブ送信完了:\n' + JSON.stringify(res, null, 2));
+      this.setOutput(this.tr('ジョブ送信完了:\n') + JSON.stringify(res, null, 2));
       if (urlInput) urlInput.value = '';
       if (filenameInput) filenameInput.value = '';
       if (this._context.showNotification) {
-        this._context.showNotification('success', 'download.url ジョブを送信しました');
+        this._context.showNotification('success', this.tr('download.url ジョブを送信しました'));
       }
       await this.refreshJobs();
     } catch (e) {
-      this.setOutput('ジョブ送信エラー:\n' + (e.message || String(e)));
+      this.setOutput(this.tr('ジョブ送信エラー:\n') + (e.message || String(e)));
     } finally {
       if (button) button.disabled = !this.canOperate();
     }
@@ -450,10 +565,10 @@ class MopPluginDownload extends HTMLElement {
     if (!this._context || !this._context.callRpc) return;
     try {
       await this._context.callRpc('job.cancel', { job_id: jobId });
-      this.setOutput(`ジョブ ${jobId} のキャンセルを要求しました`);
+      this.setOutput(this.tr('ジョブ {0} のキャンセルを要求しました', [jobId]));
       await this.refreshJobs();
     } catch (e) {
-      this.setOutput('キャンセルエラー:\n' + (e.message || String(e)));
+      this.setOutput(this.tr('キャンセルエラー:\n') + (e.message || String(e)));
     }
   }
 
@@ -508,11 +623,12 @@ class MopPluginDownload extends HTMLElement {
       );
       this._jobs = jobs;
       this._jobDetails = details;
+      this._jobsLoaded = true;
       this.renderJobs();
     } catch (e) {
       const container = this.shadowRoot?.getElementById('download-jobs');
       if (container && !this._jobs.length) {
-        container.innerHTML = `<div class="empty">ジョブ一覧の取得に失敗しました: ${this.escapeHtml(e.message || String(e))}</div>`;
+        container.innerHTML = `<div class="empty">${this.escapeHtml(this.tr('ジョブ一覧の取得に失敗しました: {0}', [e.message || String(e)]))}</div>`;
       }
     } finally {
       this._refreshing = false;
@@ -523,7 +639,7 @@ class MopPluginDownload extends HTMLElement {
     const container = this.shadowRoot?.getElementById('download-jobs');
     if (!container) return;
     if (!this._jobs.length) {
-      container.innerHTML = '<div class="empty" data-test="download-jobs-empty">ダウンロードジョブはまだありません</div>';
+      container.innerHTML = `<div class="empty" data-test="download-jobs-empty">${this.escapeHtml(this.tr('ダウンロードジョブはまだありません'))}</div>`;
       return;
     }
 
@@ -536,14 +652,14 @@ class MopPluginDownload extends HTMLElement {
           params = JSON.parse(job.params_json || '{}');
           if (params.params && typeof params.params === 'object') params = params.params;
         } catch {}
-        const url = params.url ? String(params.url) : '(URL 不明)';
+        const url = params.url ? String(params.url) : this.tr('(URL 不明)');
         const filename = params.filename ? String(params.filename) : '';
         const isActive = job.status === 'running' || job.status === 'queued';
         const pct = detail && typeof detail.progress === 'number' ? detail.progress : null;
         const message = detail && detail.message ? detail.message : '';
         const cancelBtn =
           operable && isActive
-            ? `<button class="btn-secondary" data-action="cancel" data-job-id="${this.escapeHtml(job.id)}" data-test="download-cancel-btn">キャンセル</button>`
+            ? `<button class="btn-secondary" data-action="cancel" data-job-id="${this.escapeHtml(job.id)}" data-test="download-cancel-btn">${this.escapeHtml(this.tr('キャンセル'))}</button>`
             : '';
         return `
           <div class="job-row" data-test="download-job-row" data-job-id="${this.escapeHtml(job.id)}">
@@ -558,11 +674,11 @@ class MopPluginDownload extends HTMLElement {
             ${
               isActive
                 ? `<div class="progress-bar"><div class="progress-fill" style="width: ${pct !== null ? Math.max(0, Math.min(100, pct)) : 0}%"></div></div>
-                   <div class="job-meta" data-test="download-job-progress">${this.escapeHtml(message || (pct !== null ? pct + '%' : '処理待ち...'))}</div>`
+                   <div class="job-meta" data-test="download-job-progress">${this.escapeHtml(message || (pct !== null ? pct + '%' : this.tr('処理待ち...')))}</div>`
                 : ''
             }
             ${job.error ? `<div class="job-meta job-error" data-test="download-job-error">${this.escapeHtml(job.error)}</div>` : ''}
-            <div class="job-meta">ジョブ ID: ${this.escapeHtml(job.id)} / 作成者: ${this.escapeHtml(job.created_by || '')} / ${this.escapeHtml(job.created_at || '')}</div>
+            <div class="job-meta">${this.escapeHtml(this.tr('ジョブ ID: {0} / 作成者: {1} / {2}', [job.id, job.created_by || '', job.created_at || '']))}</div>
           </div>
         `;
       })

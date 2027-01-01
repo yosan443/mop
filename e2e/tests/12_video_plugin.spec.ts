@@ -166,8 +166,8 @@ test.describe('M5/M7: Video Plugin Full Lifecycle, Schema-Form Settings & Coexis
     await page.click('#btn-refresh-plugins');
     const videoCard = page.locator('#plugin-card-mop-video');
     await expect(videoCard).toBeVisible({ timeout: 15000 });
-    await expect(videoCard).toContainText('Video Transcoding');
-    await expect(videoCard).toContainText('v1.1.5');
+    await expect(videoCard).toContainText('動画変換');
+    await expect(videoCard).toContainText('v1.2.0');
 
     await waitPluginRunning(page, 'mop.video');
     await expect(page.locator('#btn-enable-mop-video')).toHaveCount(0);
@@ -178,7 +178,7 @@ test.describe('M5/M7: Video Plugin Full Lifecycle, Schema-Form Settings & Coexis
 
     const customEl = page.locator('mop-plugin-video');
     await expect(customEl).toBeVisible({ timeout: 10000 });
-    await expect(customEl).toContainText('Video Plugin (mop.video)');
+    await expect(customEl).toContainText('動画プラグイン (mop.video)');
 
     const doctorBtn = customEl.locator('#btn-run-doctor-header');
     await expect(doctorBtn).toBeVisible();
@@ -186,7 +186,7 @@ test.describe('M5/M7: Video Plugin Full Lifecycle, Schema-Form Settings & Coexis
 
     const doctorResults = customEl.locator('#doctor-results');
     await expect(doctorResults).toBeVisible({ timeout: 10000 });
-    await expect(doctorResults).toContainText('ok');
+    await expect(doctorResults).toContainText('正常');
     const outputBox = customEl.locator('#output');
     await expect(outputBox).toContainText('"status": "ok"', { timeout: 10000 });
     await expect(outputBox).toContainText('libx265');

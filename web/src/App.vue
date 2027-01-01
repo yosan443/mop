@@ -2,6 +2,7 @@
 import { onMounted } from 'vue';
 import { useAuthStore } from './stores/auth';
 import { useThemeStore } from './stores/theme';
+import { t } from './i18n';
 
 useThemeStore();
 
@@ -17,7 +18,7 @@ onMounted(async () => {
 <template>
   <div v-if="!authStore.isInitialized" class="global-loading">
     <div class="spinner"></div>
-    <div class="loading-text">読み込み中...</div>
+    <div class="loading-text">{{ t('読み込み中...', 'Loading...') }}</div>
   </div>
   <router-view v-else />
 </template>

@@ -42,6 +42,19 @@ pub struct PluginManifest {
     pub ui: Option<UiConfig>,
     #[serde(default)]
     pub capabilities: PluginCapabilities,
+    #[serde(default)]
+    pub i18n: std::collections::BTreeMap<String, PluginManifestI18n>,
+}
+
+/// Localized plugin metadata (keyed by locale such as `ja` or `en`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PluginManifestI18n {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub nav_title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +226,33 @@ impl PluginManifest {
                     return Err(PluginSdkError::ManifestValidation(
                         "ui.nav requires at least one ui.routes entry".to_string(),
                     ));
+                }
+            }
+        }
+
+        // 6. Validate localized metadata (supported locales, non-empty, bounded length)
+        for (locale, meta) in &self.i18n {
+            if !matches!(locale.as_str(), "ja" | "en") {
+                return Err(PluginSdkError::ManifestValidation(format!(
+                    "Unsupported i18n locale '{locale}': expected 'ja' or 'en'"
+                )));
+            }
+            for (field, value) in [
+                ("name", &meta.name),
+                ("description", &meta.description),
+                ("nav_title", &meta.nav_title),
+            ] {
+                if let Some(text) = value {
+                    if text.trim().is_empty() {
+                        return Err(PluginSdkError::ManifestValidation(format!(
+                            "i18n.{locale}.{field} cannot be empty"
+                        )));
+                    }
+                    if text.chars().count() > 500 {
+                        return Err(PluginSdkError::ManifestValidation(format!(
+                            "i18n.{locale}.{field} exceeds 500 characters"
+                        )));
+                    }
                 }
             }
         }
@@ -617,5 +657,85 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("notify error"));
+    }
+
+    fn manifest_with_i18n(i18n: &str) -> String {
+        format!(
+            r#"
+id = "mop.demo"
+name = "Demo Plugin"
+version = "1.0.0"
+api_version = "1"
+
+{i18n}
+"#
+        )
+    }
+
+    #[test]
+    fn manifest_without_i18n_still_parses() {
+        let manifest = PluginManifest::parse_and_validate(&manifest_with_i18n("")).unwrap();
+        assert!(manifest.i18n.is_empty());
+    }
+
+    #[test]
+    fn manifest_with_ja_and_en_i18n_parses() {
+        let manifest = PluginManifest::parse_and_validate(&manifest_with_i18n(
+            r#"
+[i18n.ja]
+name = "デモプラグイン"
+description = "説明"
+nav_title = "デモ"
+
+[i18n.en]
+name = "Demo Plugin"
+"#,
+        ))
+        .unwrap();
+        let ja = manifest.i18n.get("ja").unwrap();
+        assert_eq!(ja.name.as_deref(), Some("デモプラグイン"));
+        assert_eq!(ja.description.as_deref(), Some("説明"));
+        assert_eq!(ja.nav_title.as_deref(), Some("デモ"));
+        assert_eq!(
+            manifest.i18n.get("en").unwrap().name.as_deref(),
+            Some("Demo Plugin")
+        );
+    }
+
+    #[test]
+    fn manifest_rejects_unsupported_i18n_locale() {
+        let err = PluginManifest::parse_and_validate(&manifest_with_i18n(
+            r#"
+[i18n.fr]
+name = "Démo"
+"#,
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("Unsupported i18n locale"));
+    }
+
+    #[test]
+    fn manifest_rejects_empty_i18n_value() {
+        let err = PluginManifest::parse_and_validate(&manifest_with_i18n(
+            r#"
+[i18n.ja]
+name = "   "
+"#,
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("cannot be empty"));
+    }
+
+    #[test]
+    fn manifest_rejects_overlong_i18n_value() {
+        let too_long = "a".repeat(501);
+        let err = PluginManifest::parse_and_validate(&manifest_with_i18n(&format!(
+            r#"
+[i18n.en]
+name = "{too_long}"
+"#
+        )))
+        .unwrap_err();
+        assert!(err.to_string().contains("exceeds 500 characters"));
     }
 }

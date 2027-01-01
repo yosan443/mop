@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr } from '../i18n';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useAuthStore } from '../stores/auth';
 import {
@@ -7,6 +8,8 @@ import {
   PluginRuntimeStatus,
   parsePluginManifest,
   pluginPrimaryRoute,
+  localizedPluginName,
+  localizedPluginDescription,
 } from '../stores/plugins';
 import PluginCapabilityModal from '../components/PluginCapabilityModal.vue';
 import AppShell from '../layouts/AppShell.vue';
@@ -53,7 +56,7 @@ function pluginIcon(plugin: PluginItem): string {
 }
 
 function pluginDescription(plugin: PluginItem): string {
-  return parsePluginManifest(plugin)?.description ?? '';
+  return localizedPluginDescription(plugin);
 }
 
 function openEnableModal(plugin: PluginItem) {
@@ -70,9 +73,9 @@ async function handleConfirmEnable() {
   try {
     await pluginStore.enablePlugin(pluginId);
     showCapabilityModal.value = false;
-    actionBanner.value = { type: 'success', text: `プラグイン ${pluginId} を有効化しました` };
+    actionBanner.value = { type: 'success', text: tr('プラグイン {0} を有効化しました', { 0: (pluginId) }) };
   } catch (err: any) {
-    actionBanner.value = { type: 'error', text: err.message || 'プラグインの有効化に失敗しました' };
+    actionBanner.value = { type: 'error', text: err.message || tr('プラグインの有効化に失敗しました') };
   } finally {
     enableLoading.value = false;
   }
@@ -82,9 +85,9 @@ async function handleDisable(plugin: PluginItem) {
   actionBanner.value = null;
   try {
     await pluginStore.disablePlugin(plugin.id);
-    actionBanner.value = { type: 'success', text: `プラグイン ${plugin.id} を無効化しました` };
+    actionBanner.value = { type: 'success', text: tr('プラグイン {0} を無効化しました', { 0: (plugin.id) }) };
   } catch (err: any) {
-    actionBanner.value = { type: 'error', text: err.message || 'プラグインの無効化に失敗しました' };
+    actionBanner.value = { type: 'error', text: err.message || tr('プラグインの無効化に失敗しました') };
   }
 }
 
@@ -126,8 +129,8 @@ function runtimeHasData(status: PluginRuntimeStatus): boolean {
 
 function statusWatchingText(status: PluginRuntimeStatus): string {
   const dirs = runtimeDirs(status);
-  if (dirs > 0) return `監視中: ${dirs} ディレクトリ`;
-  return status.watching === true ? '監視中 (ディレクトリ未登録)' : '監視停止中';
+  if (dirs > 0) return tr('監視中: {0} ディレクトリ', { 0: (dirs) });
+  return status.watching === true ? tr('監視中 (ディレクトリ未登録)') : tr('監視停止中');
 }
 
 function showRuntimeWatching(status: PluginRuntimeStatus): boolean {
@@ -143,11 +146,11 @@ function utcText(ts?: string | null): string {
   <AppShell>
     <div class="page plugins-page">
       <PageHeader
-        title="プラグイン"
-        description="インストール済みプラグインの状態、権限、設定"
+        :title="tr('プラグイン')"
+        :description="tr('インストール済みプラグインの状態、権限、設定')"
       >
         <template #actions>
-          <router-link to="/" class="btn btn-secondary btn-sm" id="btn-back-dashboard">概要に戻る</router-link>
+          <router-link to="/" class="btn btn-secondary btn-sm" id="btn-back-dashboard">{{ tr('概要に戻る') }}</router-link>
           <button
             class="btn btn-secondary btn-sm"
             :disabled="pluginStore.loading"
@@ -155,7 +158,7 @@ function utcText(ts?: string | null): string {
             @click="pluginStore.refreshPlugins"
           >
             <AppIcon name="refresh" :size="14" />
-            再スキャン
+            {{ tr('再スキャン') }}
           </button>
         </template>
       </PageHeader>
@@ -172,12 +175,12 @@ function utcText(ts?: string | null): string {
 
       <div v-if="pluginStore.loading && !pluginStore.plugins.length" class="state-box">
         <div class="spinner"></div>
-        <p>プラグインを読み込み中...</p>
+        <p>{{ tr('プラグインを読み込み中...') }}</p>
       </div>
 
       <div v-else-if="!pluginStore.plugins.length" class="state-box">
         <AppIcon name="plugins" :size="24" />
-        <p>インストールされたプラグインはありません</p>
+        <p>{{ tr('インストールされたプラグインはありません') }}</p>
       </div>
 
       <div v-else class="plugin-list" id="plugins-list">
@@ -192,7 +195,7 @@ function utcText(ts?: string | null): string {
             <span class="plugin-icon"><AppIcon :name="pluginIcon(plugin)" :size="18" /></span>
             <div class="plugin-ident">
               <div class="plugin-title-line">
-                <h3 class="plugin-name">{{ plugin.name }}</h3>
+                <h3 class="plugin-name">{{ localizedPluginName(plugin) }}</h3>
                 <span class="version-tag">v{{ plugin.version }}</span>
                 <span class="badge" :class="getStatusBadgeClass(plugin.state)">
                   {{ plugin.state.toUpperCase() }}
@@ -202,7 +205,7 @@ function utcText(ts?: string | null): string {
               <p v-if="pluginDescription(plugin)" class="plugin-desc">{{ pluginDescription(plugin) }}</p>
 
               <details v-if="plugin.permissions?.length" class="plugin-details">
-                <summary>付与権限 ({{ plugin.permissions.length }})</summary>
+                <summary>{{ tr('付与権限 (') }}{{  plugin.permissions.length  }})</summary>
                 <div class="perms-tags">
                   <span
                     v-for="perm in plugin.permissions"
@@ -215,23 +218,23 @@ function utcText(ts?: string | null): string {
               </details>
 
               <div v-if="runtimeSectionVisible(plugin)" class="runtime-status" data-test="runtime-status">
-                <div class="runtime-title">稼働状況</div>
+                <div class="runtime-title">{{ tr('稼働状況') }}</div>
                 <template v-if="plugin.runtime_status">
                   <div v-if="runtimeHasData(plugin.runtime_status)" class="runtime-line-group">
                     <div v-if="showRuntimeWatching(plugin.runtime_status)" data-test="runtime-watching">
                       {{ statusWatchingText(plugin.runtime_status) }}
                     </div>
                     <div v-if="utcText(plugin.runtime_status.last_event_at)" data-test="runtime-last-event">
-                      直近イベント (UTC): {{ utcText(plugin.runtime_status.last_event_at) }}
+                      {{ tr('直近イベント (UTC):') }} {{  utcText(plugin.runtime_status.last_event_at)  }}
                     </div>
                     <div
                       v-if="typeof plugin.runtime_status.files_processed === 'number'"
                       data-test="runtime-processed"
                     >
-                      処理済みファイル: {{ plugin.runtime_status.files_processed }}
+                      {{ tr('処理済みファイル:') }} {{  plugin.runtime_status.files_processed  }}
                     </div>
                     <div v-if="utcText(plugin.runtime_status.started_at)" data-test="runtime-started">
-                      計測開始 (UTC): {{ utcText(plugin.runtime_status.started_at) }}
+                      {{ tr('計測開始 (UTC):') }} {{  utcText(plugin.runtime_status.started_at)  }}
                     </div>
                     <div
                       v-if="plugin.runtime_status.error && !unsupportedRpcError(plugin.runtime_status.error)"
@@ -242,7 +245,7 @@ function utcText(ts?: string | null): string {
                     </div>
                   </div>
                   <div v-else class="runtime-line runtime-muted" data-test="runtime-unavailable">
-                    このプラグインは稼働状況の詳細を提供していません。
+                    {{ tr('このプラグインは稼働状況の詳細を提供していません。') }}
                   </div>
                 </template>
                 <div
@@ -262,7 +265,7 @@ function utcText(ts?: string | null): string {
                 class="btn btn-primary btn-sm"
                 :id="`btn-open-ui-${plugin.id.replaceAll('.', '-')}`"
               >
-                開く
+                {{ tr('開く') }}
                 <AppIcon name="chevron-right" :size="14" />
               </router-link>
 
@@ -272,7 +275,7 @@ function utcText(ts?: string | null): string {
                 class="btn btn-secondary btn-sm"
                 :id="`btn-settings-${plugin.id.replaceAll('.', '-')}`"
               >
-                設定
+                {{ tr('設定') }}
               </router-link>
 
               <button
@@ -281,7 +284,7 @@ function utcText(ts?: string | null): string {
                 :id="`btn-enable-${plugin.id.replaceAll('.', '-')}`"
                 @click="openEnableModal(plugin)"
               >
-                有効化
+                {{ tr('有効化') }}
               </button>
 
               <button
@@ -290,7 +293,7 @@ function utcText(ts?: string | null): string {
                 :id="`btn-disable-${plugin.id.replaceAll('.', '-')}`"
                 @click="handleDisable(plugin)"
               >
-                無効化
+                {{ tr('無効化') }}
               </button>
             </div>
           </div>

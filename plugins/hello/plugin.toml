@@ -1,6 +1,6 @@
 id = "mop.hello"
 name = "Hello Plugin"
-version = "1.1.5"
+version = "1.2.0"
 api_version = "1"
 description = "Sample first-party plugin for mop"
 
@@ -15,3 +15,8 @@ exec = "mop-plugin-hello"
 
 [capabilities]
 jobs = ["hello.ping"]
+
+[i18n.ja]
+name = "Hello プラグイン"
+description = "mop のサンプルプラグイン"
+nav_title = "Hello"

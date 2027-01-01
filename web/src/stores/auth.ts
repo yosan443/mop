@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
+import { apiError } from '../apiError';
 
 export type UserRole = 'admin' | 'operator' | 'viewer';
 
@@ -30,10 +31,10 @@ export const useAuthStore = defineStore('auth', () => {
     const res = await fetch('/api/v1/auth/meta', {
       credentials: 'include',
     });
+    const data: any = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error('Failed to fetch auth metadata');
+      throw apiError(res.status, data, '認証情報の取得に失敗しました', 'Failed to load authentication metadata');
     }
-    const data: AuthMeta = await res.json();
     meta.value = data;
     return data;
   }
@@ -47,10 +48,10 @@ export const useAuthStore = defineStore('auth', () => {
         user.value = null;
         return null;
       }
+      const data: any = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error('Failed to fetch user session');
+        throw apiError(res.status, data, 'セッションの取得に失敗しました', 'Failed to load the user session');
       }
-      const data: User = await res.json();
       user.value = data;
       return data;
     } catch {
@@ -81,18 +82,18 @@ export const useAuthStore = defineStore('auth', () => {
       body: JSON.stringify({ username, password }),
     });
 
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const msg = data.error?.message || 'Login failed';
-      error.value = msg;
-      throw new Error(msg);
+      const err = apiError(res.status, data, 'ログインに失敗しました', 'Sign-in failed');
+      error.value = err.message;
+      throw err;
     }
 
-    user.value = data;
+    user.value = data as User;
     if (meta.value) {
       meta.value.needs_setup = false;
     }
-    return data;
+    return data as User;
   }
 
   async function register(username: string, password: string): Promise<User> {
@@ -106,18 +107,18 @@ export const useAuthStore = defineStore('auth', () => {
       body: JSON.stringify({ username, password }),
     });
 
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const msg = data.error?.message || 'Registration failed';
-      error.value = msg;
-      throw new Error(msg);
+      const err = apiError(res.status, data, 'アカウント作成に失敗しました', 'Account creation failed');
+      error.value = err.message;
+      throw err;
     }
 
-    user.value = data;
+    user.value = data as User;
     if (meta.value) {
       meta.value.needs_setup = false;
     }
-    return data;
+    return data as User;
   }
 
   async function logout(): Promise<void> {

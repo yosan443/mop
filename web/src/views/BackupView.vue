@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { locale, t, tr } from '../i18n';
+import { apiError, errorText } from '../apiError';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import AppShell from '../layouts/AppShell.vue';
 import PageHeader from '../components/PageHeader.vue';
@@ -35,16 +37,16 @@ const isJobTerminal = (status: string) =>
 const statusLabel = (status: string) => {
   switch (status) {
     case 'queued':
-      return '待機中';
+      return tr('待機中');
     case 'running':
-      return '実行中';
+      return tr('実行中');
     case 'succeeded':
-      return '成功';
+      return tr('成功');
     case 'failed':
-      return '失敗';
+      return tr('失敗');
     case 'canceled':
     case 'cancelled':
-      return 'キャンセル';
+      return tr('キャンセル');
     default:
       return status;
   }
@@ -69,7 +71,7 @@ function formatDate(iso: string): string {
   if (!iso) return '-';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat('ja-JP', {
+  return new Intl.DateTimeFormat(locale.value === 'ja' ? 'ja-JP' : 'en-US', {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -86,10 +88,10 @@ async function loadBackups() {
   try {
     const res = await fetch('/api/v1/backups');
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error?.message || 'バックアップ一覧の取得に失敗しました');
+    if (!res.ok) throw apiError(res.status, data, 'バックアップ一覧の取得に失敗しました', 'Failed to load backups');
     backups.value = Array.isArray(data.backups) ? data.backups : [];
   } catch (err: any) {
-    errorMessage.value = err.message || 'バックアップ一覧の取得に失敗しました';
+    errorMessage.value = errorText(err, 'バックアップ一覧の取得に失敗しました', 'Failed to load backups');
   } finally {
     loading.value = false;
   }
@@ -103,7 +105,7 @@ async function pollJob(jobId: string) {
   try {
     const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error?.message || 'ジョブ状態の取得に失敗しました');
+    if (!res.ok) throw apiError(res.status, data, 'ジョブ状態の取得に失敗しました', 'Failed to load job status');
     const detail = data as JobDetail;
     const status = detail.job?.status ?? '';
     activeJobStatus.value = status;
@@ -111,12 +113,12 @@ async function pollJob(jobId: string) {
       creating.value = false;
       activeJobId.value = null;
       if (status === 'succeeded') {
-        successMessage.value = 'バックアップを作成しました。一覧を更新しました。';
+        successMessage.value = tr('バックアップを作成しました。一覧を更新しました。');
         await loadBackups();
       } else if (status === 'failed') {
-        errorMessage.value = `バックアップ作成に失敗しました: ${detail.job?.error ?? '詳細不明'}`;
+        errorMessage.value = tr('バックアップ作成に失敗しました: {0}', { 0: (detail.job?.error ?? t('詳細不明', 'Unknown')) });
       } else {
-        successMessage.value = 'バックアップ作成ジョブが終了しました。';
+        successMessage.value = tr('バックアップ作成ジョブが終了しました。');
         await loadBackups();
       }
       return;
@@ -127,7 +129,7 @@ async function pollJob(jobId: string) {
   } catch (err: any) {
     creating.value = false;
     activeJobId.value = null;
-    errorMessage.value = err.message || 'バックアップ作成ジョブの監視に失敗しました';
+    errorMessage.value = errorText(err, 'バックアップ作成ジョブの監視に失敗しました', 'Failed to monitor the backup job');
   }
 }
 
@@ -140,16 +142,16 @@ async function createBackup() {
   try {
     const res = await fetch('/api/v1/backups', { method: 'POST' });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error?.message || 'バックアップ作成の開始に失敗しました');
+    if (!res.ok) throw apiError(res.status, data, 'バックアップ作成の開始に失敗しました', 'Failed to start backup creation');
     const jobId = data.job_id;
-    if (!jobId) throw new Error('ジョブ ID が返されませんでした');
+    if (!jobId) throw new Error(tr('ジョブ ID が返されませんでした'));
     activeJobId.value = jobId;
     activeJobStatus.value = data.status || 'queued';
     await pollJob(jobId);
   } catch (err: any) {
     creating.value = false;
     activeJobId.value = null;
-    errorMessage.value = err.message || 'バックアップ作成の開始に失敗しました';
+    errorMessage.value = errorText(err, 'バックアップ作成の開始に失敗しました', 'Failed to start backup creation');
   }
 }
 
@@ -167,8 +169,8 @@ onUnmounted(() => {
   <AppShell>
     <div class="page backup-page" id="backup-page">
       <PageHeader
-        title="バックアップ"
-        description="設定・データベースの暗号化されていないスナップショットを作成します。秘密情報は含まれません"
+        :title="tr('バックアップ')"
+        :description="tr('設定・データベースの暗号化されていないスナップショットを作成します。秘密情報は含まれません')"
       />
 
       <div v-if="errorMessage" class="banner banner-error" role="alert">
@@ -190,7 +192,7 @@ onUnmounted(() => {
           @click="createBackup"
         >
           <AppIcon name="backup" :size="15" />
-          {{ creating ? 'バックアップを作成中...' : 'バックアップを作成' }}
+          {{  creating ? tr('バックアップを作成中...') : tr('バックアップを作成')  }}
         </button>
         <button
           type="button"
@@ -200,30 +202,30 @@ onUnmounted(() => {
           @click="loadBackups"
         >
           <AppIcon name="refresh" :size="15" />
-          再読み込み
+          {{ tr('再読み込み') }}
         </button>
         <div v-if="creating" class="job-status" id="backup-status" role="status">
           <span class="spinner small"></span>
-          <span>ジョブ: {{ activeJobLabel }} ({{ activeJobId }})</span>
+          <span>{{ tr('ジョブ:') }} {{  activeJobLabel  }} ({{  activeJobId  }})</span>
         </div>
       </div>
 
       <section class="backup-list-section">
-        <h2>保存済みバックアップ</h2>
+        <h2>{{ tr('保存済みバックアップ') }}</h2>
         <div v-if="loading" class="state-box">
           <div class="spinner"></div>
-          <p>バックアップ一覧を読み込み中...</p>
+          <p>{{ tr('バックアップ一覧を読み込み中...') }}</p>
         </div>
         <div v-else-if="backups.length === 0" class="empty-state" id="empty-backups">
-          <p>保存済みのバックアップはありません。</p>
+          <p>{{ tr('保存済みのバックアップはありません。') }}</p>
         </div>
         <div v-else class="table-wrap">
           <table class="data-table" id="backups-table">
             <thead>
               <tr>
-                <th>ファイル名</th>
-                <th class="num">サイズ</th>
-                <th>作成日時</th>
+                <th>{{ tr('ファイル名') }}</th>
+                <th class="num">{{ tr('サイズ') }}</th>
+                <th>{{ tr('作成日時') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -238,26 +240,26 @@ onUnmounted(() => {
       </section>
 
       <section class="restore-section" id="restore-procedure">
-        <h2>リストア</h2>
+        <h2>{{ tr('リストア') }}</h2>
         <p class="restore-lead">
-          リストアは安全のためオンラインでは実行できません。メンテナンスモードでサービスを停止し、CLI から実行してください。
+          {{ tr('リストアは安全のためオンラインでは実行できません。メンテナンスモードでサービスを停止し、CLI から実行してください。') }}
         </p>
         <ol class="restore-steps">
           <li>
-            <span>mop サービスを停止する</span>
+            <span>{{ tr('mop サービスを停止する') }}</span>
             <code>sudo systemctl stop mop.service</code>
           </li>
           <li>
-            <span>バックアップファイルを指定してリストアする</span>
+            <span>{{ tr('バックアップファイルを指定してリストアする') }}</span>
             <code>sudo mop restore /var/lib/mop/backups/&lt;backup.tar.zst&gt;</code>
           </li>
           <li>
-            <span>mop サービスを起動する</span>
+            <span>{{ tr('mop サービスを起動する') }}</span>
             <code>sudo systemctl start mop.service</code>
           </li>
         </ol>
         <p class="restore-note">
-          リストア前に現在の設定ファイルとデータベースを退避してください。対象ファイル名は上の一覧から確認できます。
+          {{ tr('リストア前に現在の設定ファイルとデータベースを退避してください。対象ファイル名は上の一覧から確認できます。') }}
         </p>
       </section>
     </div>

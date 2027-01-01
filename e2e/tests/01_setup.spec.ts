@@ -22,7 +22,7 @@ test.describe('Initial Setup Flow', () => {
     // 4. Should redirect to dashboard
     await expect(page).toHaveURL('http://127.0.0.1:18999/');
     await expect(page.locator('#current-username')).toContainText('admin');
-    await expect(page.locator('#current-user-role')).toContainText('admin');
+    await expect(page.locator('#current-user-role')).toContainText('管理者');
 
     // 5. Subsequent access to /setup should redirect to /
     await page.goto('/setup');

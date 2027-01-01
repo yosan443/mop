@@ -325,15 +325,17 @@ mod tests {
     #[test]
     fn test_generate_polkit_rules_contains_transient_and_plugin_rules() {
         let mut config = Config::default();
-        config.resources.systemd.units =
-            vec!["nginx.service".to_string(), "caddy.service".to_string()];
+        config.resources.systemd.units = vec![
+            "demo-worker.service".to_string(),
+            "demo-api.service".to_string(),
+        ];
 
         let rules = generate_polkit_rules(&config);
 
         assert!(rules.contains("org.freedesktop.systemd1.manage-unit-files"));
         assert!(rules.contains("org.freedesktop.systemd1.manage-units"));
-        assert!(rules.contains("nginx.service"));
-        assert!(rules.contains("caddy.service"));
+        assert!(rules.contains("demo-worker.service"));
+        assert!(rules.contains("demo-api.service"));
         assert!(rules.contains("mop-plugin-"));
         assert!(rules.contains("subject.user !== \"mop\""));
     }

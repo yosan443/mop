@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr } from '../i18n';
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue';
 import AppIcon from './AppIcon.vue';
 
@@ -152,8 +153,8 @@ watch(
           <span class="dot"></span>
           {{ isConnected ? 'LIVE STREAM' : 'DISCONNECTED' }}
         </div>
-        <span class="log-count">{{ filteredLogs.length }} 行</span>
-        <span class="ring-buffer-notice">保持は最大 5000 行</span>
+        <span class="log-count">{{  filteredLogs.length  }} {{ tr('行') }}</span>
+        <span class="ring-buffer-notice">{{ tr('保持は最大 5000 行') }}</span>
       </div>
 
       <div class="toolbar-right">
@@ -163,14 +164,14 @@ watch(
             v-model="searchQuery"
             type="search"
             class="input search-input"
-            placeholder="ログを検索"
-            aria-label="ログを検索"
+            :placeholder="tr('ログを検索')"
+            :aria-label="tr('ログを検索')"
             id="log-search-input"
           />
         </div>
 
-        <select v-model="levelFilter" class="input level-select" id="log-level-select" aria-label="ログレベル">
-          <option value="ALL">すべて</option>
+        <select v-model="levelFilter" class="input level-select" id="log-level-select" :aria-label="tr('ログレベル')">
+          <option value="ALL">{{ tr('すべて') }}</option>
           <option value="INFO">INFO</option>
           <option value="WARN">WARN</option>
           <option value="ERROR">ERROR</option>
@@ -181,29 +182,29 @@ watch(
           :class="autoScroll ? 'btn-primary' : 'btn-secondary'"
           id="btn-toggle-autoscroll"
           @click="autoScroll = !autoScroll; if (autoScroll) scrollToBottom();"
-          title="自動スクロール追従"
+          :title="tr('自動スクロール追従')"
         >
-          自動スクロール: {{ autoScroll ? 'ON' : 'OFF' }}
+          {{ tr('自動スクロール:') }} {{  autoScroll ? 'ON' : 'OFF'  }}
         </button>
 
         <button
           class="btn btn-sm btn-secondary"
           id="btn-download-logs"
           @click="downloadLogs"
-          title="表示中のログをダウンロード"
+          :title="tr('表示中のログをダウンロード')"
         >
           <AppIcon name="download" :size="14" />
-          保存
+          {{ tr('保存') }}
         </button>
 
         <button
           class="btn btn-sm btn-secondary"
           id="btn-clear-logs"
           @click="clearLogs"
-          title="画面のログをクリア"
+          :title="tr('画面のログをクリア')"
         >
           <AppIcon name="trash" :size="14" />
-          クリア
+          {{ tr('クリア') }}
         </button>
       </div>
     </div>
@@ -215,7 +216,7 @@ watch(
       @scroll="handleScroll"
     >
       <div v-if="filteredLogs.length === 0" class="empty-logs">
-        表示できるログがありません
+        {{ tr('表示できるログがありません') }}
       </div>
       <div
         v-for="(item, idx) in displayedLogs"

@@ -140,11 +140,11 @@ min_password_len = 10
 session_hours = 12
 
 [resources.systemd]
-units = ["caddy.service", "nginx.service"]
+units = []
 allow_actions = ["start", "stop", "restart"]
 
 [resources.docker]
-containers = ["komga"]
+containers = []
 label_selector = "mop.managed=true"
 allow_actions = ["start", "stop", "restart"]
 
@@ -168,6 +168,8 @@ dir = "/var/lib/mop/backups"
 ```
 
 設定の優先順位: 環境変数 `MOP_*` > config.toml > デフォルト値。
+
+初期状態の allowlist (`resources.systemd.units` / `resources.docker.containers`) は空とする。特定の systemd ユニット名や Docker コンテナ名を初期値・インストーラー・サンプル設定に埋め込まない。管理者は `/settings` で実際の候補を取得して管理対象を選択し、下書き保存と適用を行う。候補取得と選択の詳細は §9.1 / §9.2 を参照。
 
 ---
 
@@ -214,7 +216,7 @@ CREATE TABLE audit_events (
 );
 
 CREATE TABLE resources (                     -- 発見結果のキャッシュ
-  id            TEXT PRIMARY KEY,           -- 例: systemd:caddy.service, docker:komga
+  id            TEXT PRIMARY KEY,           -- 例: systemd:demo-api.service, docker:demo-db
   kind          TEXT NOT NULL,              -- systemd_unit | docker_container | compose_service | compose_project
   name          TEXT NOT NULL,
   display_name  TEXT,
@@ -337,6 +339,8 @@ CREATE TABLE app_settings (
 - 操作権限は polkit で最小化する。`deploy/50-mop.rules` を allowlist から生成し、`org.freedesktop.systemd1.manage-units` を許可された unit 名に限定する
 - ログは systemd journal API (例: `journald-query` クレート or sd-journal) から取得
 - allowlist 追加用の候補確認として、admin 限定の `GET /api/v1/config/candidates/systemd` が D-Bus `ListUnits` からユニット名・状態・説明のメタデータを返す。候補取得はリソースの表示・操作・ログ閲覧を許可せず、設定の下書き保存と適用まで管理対象にしない
+- `/settings` は候補一覧の取得・検索・選択・解除を提供する。選択したユニットは下書き保存と適用後にのみリソース概要・詳細に表示する。操作ボタンは管理対象・権限 (`allow_actions` とユーザーロール)・現在の状態に応じて有効化し、サーバー側でも認可する
+- 選択済みユニットの `start` / `stop` / `restart` は D-Bus (`org.freedesktop.systemd1.Manager`) 経由で実行する。`polkit` の許可対象は適用後の allowlist から root が `mop polkit-rules` で生成する。Web 設定アプリは root 権限へ自動昇格せず、設定適用後に実行が必要な root コマンドをコピー可能な形で表示する
 
 ### 9.2 Docker コンテナ
 
@@ -348,6 +352,8 @@ CREATE TABLE app_settings (
   - `mop.display-name`: UI 表示名
   - `mop.group`: UI 上のグルーピング
 - allowlist 追加用の候補確認として、admin 限定の `GET /api/v1/config/candidates/docker` が bollard でコンテナ名・状態・イメージのメタデータを返す。候補取得はリソースの表示・操作・ログ閲覧を許可せず、設定の下書き保存と適用まで管理対象にしない
+- `/settings` は実際の Docker コンテナ候補を取得・検索・選択・解除でき、下書き保存と適用後にのみリソース概要・詳細に表示する
+- 選択済みコンテナの `start` / `stop` / `restart` は Docker Engine API (`bollard`) 経由で実行する。Docker 操作に root の polkit 更新は不要だが、§3.1.1 の Engine API 接続権限は別途必要とする
 
 ### 9.3 Docker Compose
 
@@ -482,16 +488,28 @@ element = "mop-plugin-manga"     # Custom Element タグ名
 routes = ["/manga"]
 nav = { title = "Manga", icon = "book" }
 
+[i18n.ja]
+name = "漫画変換"
+description = "漫画アーカイブを WebP CBZ に変換"
+nav_title = "漫画変換"
+
 [capabilities]
 filesystem_read  = ["/srv/manga/incoming"]
 filesystem_write = ["/srv/manga/cbz", "/srv/manga/unknown"]
 jobs = ["manga.convert", "manga.batch", "manga.inspect"]
-resources_read = ["docker:komga"]
+resources_read = ["docker:demo-db"]
 resources_action = []
 network = false
 ```
 
-capability は v1 ではこの 5 種のみ: `filesystem_read` / `filesystem_write` / `jobs` / `resources_read` / `resources_action` / `network`。
+capability は v1 ではこの 6 種のみ: `filesystem_read` / `filesystem_write` / `jobs` / `resources_read` / `resources_action` / `network`。
+
+多言語メタデータ:
+
+- トップレベルの `name` / `description` と `ui.nav.title` は英語の base 値とし、対応ロケール (`ja` / `en`) の翻訳を `[i18n.ja]` に `name` / `description` / `nav_title` として記述する。`en` は base 値を使用する
+- `i18n` のキーは `ja` / `en` のみ許可する。翻訳値は空文字を許可せず、各フィールド 500 文字以内とする。不正なロケール・空値・長すぎる値はマニフェスト検証で拒否する
+- `[i18n.ja]` が無いプラグインは base 値へフォールバックし、既存マニフェストとの互換を保つ
+- プラグイン設定 JSON Schema は英語の `title` / `description` を base とし、対応ロケール向けに任意で `title_ja` / `description_ja` を持てる。ホストは日本語選択時に `*_ja` を優先し、無ければ base を使う
 
 ### 13.3 RPC (Unix socket JSON-RPC 2.0)
 
@@ -533,12 +551,15 @@ type MopPluginContext = {
   apiBaseUrl: string;   // /api/v1/plugins/<id>/rpc
   currentUser: { id: string; username: string; role: "admin" | "operator" | "viewer" } | null;
   theme: "light" | "dark" | "system";
+  locale: "ja" | "en";
   callRpc: (method: string, params?: unknown) => Promise<unknown>;
   showNotification: (type: string, message: string) => void;
 };
 ```
 
 - `context` はプロパティとして渡す。テーマ変更は `mop:theme` カスタムイベントで通知する
+- ロケール変更は `context.locale` の更新に加えて `mop:locale` カスタムイベント (`detail: { locale }`) で通知する。プラグイン UI は再読み込みなしで日英表示を切り替え、入力途中のフォーム値を失わない
+- プラグイン UI は自身の画面文言・既知の診断メッセージ・既知のエラーを日英対応する。ログ本文・サービス名・コンテナ名・ユーザー入力・外部コマンドの生出力は翻訳せず原文のまま表示する
 - Shadow DOM の使用を推奨する
 - UI 配信レスポンスは `Cache-Control: no-store` とし、ホストは manifest の version を
   query に付けて dynamic import する。再読み込みボタンはページを再読み込みして
@@ -637,6 +658,13 @@ mop.service start
 | `/settings/backup` | バックアップ/リストア | admin |
 | プラグイン定義ルート | プラグイン UI (Custom Element) | manifest 依存 |
 
+### 16.4 多言語表示
+
+- 対応ロケールは `ja` / `en` とする。初回はブラウザ言語が `ja` 系なら日本語、それ以外は英語を自動選択し、ユーザー選択をブラウザの `localStorage` (`mop.locale`) に保存する。ログイン前にも切り替えられる
+- ホストの全画面・ナビゲーション・フォーム・確認ダイアログ・通知・既知の API エラーを日英対応する。API の既知エラーコードは画面文言を翻訳し、サーバーからの原文詳細も保持して併記する
+- プラグインの manifest 名・説明・ナビゲーション、設定スキーマの `title` / `description`、5 プラグインの UI 画面を日英対応する。プラグインの権限・設定・ジョブ・監査の識別子やサーバー側の生のエラー詳細は翻訳対象外とする
+- 言語切替時に画面を再読み込みさせず、入力途中のフォーム値を保持する。ログ本文・サービス名・コンテナ名・ユーザー入力・外部コマンドの生出力など、外部由来または識別子として扱う文字列は翻訳しない
+
 ---
 
 ## 17. mop-plugin-manga (manga2cbz 移植)
@@ -676,8 +704,9 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
 - 対象: Ubuntu 24.04 LTS / Debian 12 以降、`x86_64` / `aarch64`
 - 配布: `.deb` を正式。tar.gz は開発用
 - パッケージ: `mop` (コア)、`mop-plugin-manga` / `mop-plugin-video` / `mop-plugin-download` / `mop-plugin-torrent` (任意)
-- postinst: ユーザー `mop` 作成、ディレクトリ作成、polkit ルール生成、`mop.service` 有効化
-- nginx 設定例を `deploy/nginx.conf.example` に同梱 (SSE 用に `proxy_buffering off` と `Upgrade` ヘッダが必須)
+- postinst: ユーザー `mop` 作成、ディレクトリ作成、polkit ルール生成、`mop.service` 有効化。`/etc/mop/config.toml` を新規作成する場合、systemd / Docker の allowlist は空で初期化し、特定のサービス名・コンテナ名を設定しない
+- パッケージには mop 自身の transient プラグインユニット用 polkit ルール (`49-mop.rules`) を含めるが、任意の systemd サービスを許可するルールは含めない。管理者が選択した allowlist に基づき root で `mop --config /etc/mop/config.toml polkit-rules --output /etc/polkit-1/rules.d/50-mop.rules` を実行して許可対象を生成する。Web 画面はこの root コマンドを表示・コピーできるが自動実行しない
+- nginx 設定例を `deploy/nginx.conf.example` に任意の HTTPS リバースプロキシ資料として同梱 (SSE 用に `proxy_buffering off` と `Upgrade` ヘッダが必須)。mop 本体は nginx / Caddy 等の設定表示・管理を行わない
 
 ---
 
@@ -732,6 +761,9 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
   - viewer ロールには操作ボタンが出ない (出ても API が拒否する)
   - PWA manifest が配信される
   - プラグイン画面 (M4 以降)、manga 画面 (M5 以降)
+  - ログイン前後の日本語 / 英語切替、ブラウザ言語検出、選択永続化、入力値保持、全プラグイン名とプラグイン UI の日英表示
+  - ホスト設定で systemd / Docker 候補を取得・検索・選択・解除し、保存・適用後だけ概要/リソース画面に表示されること。選択済みリソースの start / stop / restart、権限・状態によるボタン無効化、Origin チェックと認可
+  - モバイル幅での言語切替とホスト設定画面の操作
 - 画面を追加・変更したら、対応する E2E を同じ PR で追加・更新する
 
 **層 2: 開発中の目視確認 (Playwright MCP)**
@@ -823,8 +855,8 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
   `delete_original` が有効かつ公開成功時のみ。公開失敗、衝突、dry-run で削除しない。
 - publish と watch/output/unknown/work の包含・重複、symlink 脱出を拒否する。
   複数ファイル全体の原子性は保証しないが、失敗時に唯一の完成コピーを消さない。
-- 生成・公開する CBZ はホストの一般ユーザーや Komga などの読み取りクライアントから読めるよう `0644` とし、プラグインが新規作成する output / publish 配下のディレクトリは `0755` とする。読み取り権限の付与のみを目的とし、所有権はプラグインユーザーのままで、既存の外部ディレクトリの権限は変更せず、削除・移動・chown も行わない。既存の上書き禁止・ハードリンク・コピー・ロールバック・ハードリミットは変更しない
-- Komga のライブラリ指定とアクセス権設定は管理者が外部サービス側で行う。
+- 生成・公開する CBZ はホストの一般ユーザーやメディアサーバーなどの読み取りクライアントから読めるよう `0644` とし、プラグインが新規作成する output / publish 配下のディレクトリは `0755` とする。読み取り権限の付与のみを目的とし、所有権はプラグインユーザーのままで、既存の外部ディレクトリの権限は変更せず、削除・移動・chown も行わない。既存の上書き禁止・ハードリンク・コピー・ロールバック・ハードリミットは変更しない
+- メディアサーバーのライブラリ指定とアクセス権設定は管理者が外部サービス側で行う。
 
 ### 22.5 完了通知
 

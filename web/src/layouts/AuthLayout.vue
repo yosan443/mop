@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { useThemeStore } from '../stores/theme';
 import AppIcon from '../components/AppIcon.vue';
+import LanguageSwitcher from '../components/LanguageSwitcher.vue';
+import { t } from '../i18n';
 
 defineProps<{ title: string; description?: string }>();
 const themeStore = useThemeStore();
@@ -8,14 +10,21 @@ const themeStore = useThemeStore();
 
 <template>
   <main class="auth-page">
-    <button
-      type="button"
-      class="auth-theme-toggle"
-      :aria-label="themeStore.theme === 'dark' ? 'ライトテーマに切り替え' : 'ダークテーマに切り替え'"
-      @click="themeStore.toggle()"
-    >
-      <AppIcon :name="themeStore.theme === 'dark' ? 'sun' : 'moon'" :size="17" />
-    </button>
+    <div class="auth-controls">
+      <LanguageSwitcher />
+      <button
+        type="button"
+        class="auth-theme-toggle"
+        :aria-label="
+          themeStore.theme === 'dark'
+            ? t('ライトテーマに切り替え', 'Switch to light theme')
+            : t('ダークテーマに切り替え', 'Switch to dark theme')
+        "
+        @click="themeStore.toggle()"
+      >
+        <AppIcon :name="themeStore.theme === 'dark' ? 'sun' : 'moon'" :size="17" />
+      </button>
+    </div>
     <div class="auth-panel">
       <router-link to="/login" class="auth-brand" aria-label="mop">
         <span class="brand-word">mop</span>

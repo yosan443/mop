@@ -59,11 +59,11 @@ min_password_len = 10
 session_hours = 12
 
 [resources.systemd]
-units = ["caddy.service", "nginx.service"]
+units = []
 allow_actions = ["start", "stop", "restart"]
 
 [resources.docker]
-containers = ["komga"]
+containers = []
 label_selector = "mop.managed=true"
 allow_actions = ["start", "stop", "restart"]
 EOF

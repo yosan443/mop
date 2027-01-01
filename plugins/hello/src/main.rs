@@ -151,10 +151,15 @@ async fn handle_connection(
             "config.schema" => {
                 let schema = serde_json::json!({
                     "type": "object",
+                    "title": "Hello Plugin Configuration",
+                    "title_ja": "Hello プラグイン設定",
                     "properties": {
                         "greeting": {
                             "type": "string",
                             "title": "Greeting Message",
+                            "title_ja": "挨拶メッセージ",
+                            "description": "Message returned by the sample hello job",
+                            "description_ja": "サンプルの hello ジョブが返すメッセージ",
                             "default": "Hello from mop plugin!"
                         }
                     }

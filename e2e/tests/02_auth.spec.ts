@@ -20,7 +20,7 @@ test.describe('Authentication Flow', () => {
 
     await expect(page).toHaveURL('http://127.0.0.1:18999/');
     await expect(page.locator('#current-username')).toContainText('admin');
-    await expect(page.locator('#current-user-role')).toContainText('admin');
+    await expect(page.locator('#current-user-role')).toContainText('管理者');
 
     // 4. Session persistence after reload
     await page.reload();

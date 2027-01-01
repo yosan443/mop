@@ -22,7 +22,7 @@ test.describe('Live Log Viewer & SSE Stream (M2)', () => {
     }
 
     // 2. Navigate to resource detail
-    await page.goto('/resources/systemd%3Acaddy.service');
+    await page.goto('/resources/systemd%3Ademo-api.service');
     await page.waitForLoadState('networkidle');
 
     // 3. Verify Live Stream badge is connected

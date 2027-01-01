@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr } from '../i18n';
 import { computed } from 'vue';
 import AppIcon from './AppIcon.vue';
 
@@ -16,19 +17,19 @@ const emit = defineEmits<{
 
 function actionLabel(action: string) {
   switch (action) {
-    case 'start': return '起動';
-    case 'stop': return '停止';
-    case 'restart': return '再起動';
+    case 'start': return tr('起動');
+    case 'stop': return tr('停止');
+    case 'restart': return tr('再起動');
     default: return action;
   }
 }
 
 function actionDescription(action: string) {
   switch (action) {
-    case 'start': return `リソース「${props.resourceName}」を起動します。`;
-    case 'stop': return `リソース「${props.resourceName}」を停止します。停止中はサービスを利用できなくなります。`;
-    case 'restart': return `リソース「${props.resourceName}」を再起動します。処理中の接続は一時的に切断される場合があります。`;
-    default: return `リソース「${props.resourceName}」に対して ${action} を実行します。`;
+    case 'start': return tr('リソース「{0}」を起動します。', { 0: (props.resourceName) });
+    case 'stop': return tr('リソース「{0}」を停止します。停止中はサービスを利用できなくなります。', { 0: (props.resourceName) });
+    case 'restart': return tr('リソース「{0}」を再起動します。処理中の接続は一時的に切断される場合があります。', { 0: (props.resourceName) });
+    default: return tr('リソース「{0}」に対して {1} を実行します。', { 0: (props.resourceName), 1: (action) });
   }
 }
 
@@ -58,8 +59,8 @@ const unmanagedContainers = computed(() => parsedContainers.value.filter((c) => 
   <div class="modal-backdrop" @click.self="emit('cancel')" role="presentation">
     <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="confirm-action-title">
       <div class="modal-header">
-        <h3 class="modal-title" id="confirm-action-title">リソース操作の確認: {{ actionLabel(action) }}</h3>
-        <button class="btn-close" type="button" aria-label="閉じる" @click="emit('cancel')">
+        <h3 class="modal-title" id="confirm-action-title">{{ tr('リソース操作の確認:') }} {{  actionLabel(action)  }}</h3>
+        <button class="btn-close" type="button" :aria-label="tr('閉じる')" @click="emit('cancel')">
           <AppIcon name="x" :size="18" />
         </button>
       </div>
@@ -69,22 +70,22 @@ const unmanagedContainers = computed(() => parsedContainers.value.filter((c) => 
 
         <dl class="resource-target-box">
           <div class="target-row">
-            <dt class="target-label">対象 ID</dt>
+            <dt class="target-label">{{ tr('対象 ID') }}</dt>
             <dd class="target-val"><code>{{ resourceId }}</code></dd>
           </div>
           <div class="target-row">
-            <dt class="target-label">対象名</dt>
+            <dt class="target-label">{{ tr('対象名') }}</dt>
             <dd class="target-val resource-name">{{ resourceName }}</dd>
           </div>
         </dl>
 
         <div v-if="parsedContainers.length > 0" class="compose-scope-box" id="compose-scope-box">
-          <h4 class="scope-title">操作対象のコンテナ</h4>
+          <h4 class="scope-title">{{ tr('操作対象のコンテナ') }}</h4>
 
           <div class="scope-group" id="scope-managed-containers">
             <div class="scope-header">
-              <span class="badge badge-success">管理対象</span>
-              <span>操作されるコンテナ ({{ managedContainers.length }})</span>
+              <span class="badge badge-success">{{ tr('管理対象') }}</span>
+              <span>{{ tr('操作されるコンテナ (') }}{{  managedContainers.length  }})</span>
             </div>
             <ul class="container-list">
               <li v-for="c in managedContainers" :key="c.name" class="container-item">
@@ -96,8 +97,8 @@ const unmanagedContainers = computed(() => parsedContainers.value.filter((c) => 
 
           <div v-if="unmanagedContainers.length > 0" class="scope-group" id="scope-unmanaged-containers">
             <div class="scope-header">
-              <span class="badge badge-neutral">保護</span>
-              <span>変更されない未管理コンテナ ({{ unmanagedContainers.length }})</span>
+              <span class="badge badge-neutral">{{ tr('保護') }}</span>
+              <span>{{ tr('変更されない未管理コンテナ (') }}{{  unmanagedContainers.length  }})</span>
             </div>
             <ul class="container-list">
               <li v-for="c in unmanagedContainers" :key="c.name" class="container-item">
@@ -105,14 +106,14 @@ const unmanagedContainers = computed(() => parsedContainers.value.filter((c) => 
                 <span v-if="c.service" class="service-tag">{{ c.service }}</span>
               </li>
             </ul>
-            <p class="scope-note"><code>mop.managed=true</code> が付いていないコンテナは保護され、変更されません。</p>
+            <p class="scope-note"><code>mop.managed=true</code> {{ tr('が付いていないコンテナは保護され、変更されません。') }}</p>
           </div>
         </div>
       </div>
 
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" id="btn-cancel-action" @click="emit('cancel')">
-          キャンセル
+          {{ tr('キャンセル') }}
         </button>
         <button
           type="button"
@@ -121,7 +122,7 @@ const unmanagedContainers = computed(() => parsedContainers.value.filter((c) => 
           id="btn-confirm-action"
           @click="emit('confirm')"
         >
-          {{ actionLabel(action) }}を実行
+          {{  actionLabel(action)  }}{{ tr('を実行') }}
         </button>
       </div>
     </div>

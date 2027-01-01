@@ -30,10 +30,10 @@ impl FakeResourceCollector {
         let now = Utc::now();
         let resources = vec![
             Resource {
-                id: "systemd:caddy.service".to_string(),
+                id: "systemd:demo-api.service".to_string(),
                 kind: ResourceKind::SystemdUnit,
-                name: "caddy.service".to_string(),
-                display_name: Some("Caddy Web Server".to_string()),
+                name: "demo-api.service".to_string(),
+                display_name: Some("Demo API".to_string()),
                 group_name: Some("Systemd".to_string()),
                 source: "allowlist".to_string(),
                 labels_json: None,
@@ -41,10 +41,10 @@ impl FakeResourceCollector {
                 last_seen: now,
             },
             Resource {
-                id: "systemd:nginx.service".to_string(),
+                id: "systemd:demo-worker.service".to_string(),
                 kind: ResourceKind::SystemdUnit,
-                name: "nginx.service".to_string(),
-                display_name: Some("Nginx Reverse Proxy".to_string()),
+                name: "demo-worker.service".to_string(),
+                display_name: Some("Demo Worker".to_string()),
                 group_name: Some("Systemd".to_string()),
                 source: "allowlist".to_string(),
                 labels_json: None,
@@ -52,10 +52,10 @@ impl FakeResourceCollector {
                 last_seen: now,
             },
             Resource {
-                id: "docker:komga".to_string(),
+                id: "docker:demo-db".to_string(),
                 kind: ResourceKind::DockerContainer,
-                name: "komga".to_string(),
-                display_name: Some("Komga Media Server".to_string()),
+                name: "demo-db".to_string(),
+                display_name: Some("Demo Database".to_string()),
                 group_name: Some("Docker".to_string()),
                 source: "label".to_string(),
                 labels_json: Some(r#"{"mop.managed":"true","mop.group":"Docker"}"#.to_string()),
@@ -196,9 +196,15 @@ impl FakeResourceCollector {
         ];
 
         let mut statuses = HashMap::new();
-        statuses.insert("systemd:caddy.service".to_string(), ResourceStatus::Running);
-        statuses.insert("systemd:nginx.service".to_string(), ResourceStatus::Stopped);
-        statuses.insert("docker:komga".to_string(), ResourceStatus::Running);
+        statuses.insert(
+            "systemd:demo-api.service".to_string(),
+            ResourceStatus::Running,
+        );
+        statuses.insert(
+            "systemd:demo-worker.service".to_string(),
+            ResourceStatus::Stopped,
+        );
+        statuses.insert("docker:demo-db".to_string(), ResourceStatus::Running);
         statuses.insert(
             "compose_project:media-stack".to_string(),
             ResourceStatus::Running,
@@ -275,23 +281,23 @@ impl FakeResourceCollector {
                 seq += 1;
                 let now = Utc::now();
 
-                let (caddy_buf, _nginx_buf, komga_buf, worker_buf) = {
+                let (api_buf, _worker_systemd_buf, db_buf, worker_buf) = {
                     let map = buffers.read().await;
                     (
-                        map.get("systemd:caddy.service").cloned(),
-                        map.get("systemd:nginx.service").cloned(),
-                        map.get("docker:komga").cloned(),
+                        map.get("systemd:demo-api.service").cloned(),
+                        map.get("systemd:demo-worker.service").cloned(),
+                        map.get("docker:demo-db").cloned(),
                         map.get("compose_service:media-stack:manga-worker").cloned(),
                     )
                 };
 
-                let is_caddy_running = {
+                let is_api_running = {
                     let st = statuses.read().await;
-                    st.get("systemd:caddy.service") == Some(&ResourceStatus::Running)
+                    st.get("systemd:demo-api.service") == Some(&ResourceStatus::Running)
                 };
-                let is_komga_running = {
+                let is_db_running = {
                     let st = statuses.read().await;
-                    st.get("docker:komga") == Some(&ResourceStatus::Running)
+                    st.get("docker:demo-db") == Some(&ResourceStatus::Running)
                 };
                 let is_worker_running = {
                     let st = statuses.read().await;
@@ -299,8 +305,8 @@ impl FakeResourceCollector {
                         == Some(&ResourceStatus::Running)
                 };
 
-                if is_caddy_running {
-                    if let Some(buf) = caddy_buf {
+                if is_api_running {
+                    if let Some(buf) = api_buf {
                         buf.push(LogLine {
                             ts: now,
                             stream: "stdout".to_string(),
@@ -313,8 +319,8 @@ impl FakeResourceCollector {
                     }
                 }
 
-                if is_komga_running {
-                    if let Some(buf) = komga_buf {
+                if is_db_running {
+                    if let Some(buf) = db_buf {
                         buf.push(LogLine {
                             ts: now,
                             stream: "stdout".to_string(),
@@ -747,15 +753,15 @@ impl ResourceCollector for FakeResourceCollector {
     async fn list_systemd_candidates(&self) -> Result<Vec<SystemdUnitCandidate>, AppError> {
         Ok(vec![
             SystemdUnitCandidate {
-                name: "caddy.service".to_string(),
-                description: "Caddy Web Server".to_string(),
+                name: "demo-api.service".to_string(),
+                description: "Demo API".to_string(),
                 load_state: "loaded".to_string(),
                 active_state: "active".to_string(),
                 sub_state: "running".to_string(),
             },
             SystemdUnitCandidate {
-                name: "nginx.service".to_string(),
-                description: "Nginx Reverse Proxy".to_string(),
+                name: "demo-worker.service".to_string(),
+                description: "Demo Worker".to_string(),
                 load_state: "loaded".to_string(),
                 active_state: "active".to_string(),
                 sub_state: "running".to_string(),
@@ -793,8 +799,8 @@ impl ResourceCollector for FakeResourceCollector {
                 status: "Up 3 hours".to_string(),
             },
             DockerContainerCandidate {
-                name: "komga".to_string(),
-                image: "gotson/komga:latest".to_string(),
+                name: "demo-db".to_string(),
+                image: "postgres:16".to_string(),
                 state: "running".to_string(),
                 status: "Up 2 days".to_string(),
             },

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { locale, tr } from '../i18n';
+import { apiError, errorText } from '../apiError';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import AppShell from '../layouts/AppShell.vue';
 import PageHeader from '../components/PageHeader.vue';
@@ -66,14 +68,17 @@ async function fetchJobs() {
   error.value = null;
   try {
     const res = await fetch('/api/v1/jobs');
-    if (!res.ok) throw new Error(`ジョブ一覧の取得に失敗しました (${res.status})`);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw apiError(res.status, data, `ジョブ一覧の取得に失敗しました (${res.status})`, `Failed to load jobs (${res.status})`);
+    }
     const loaded: JobItem[] = await res.json();
     jobs.value = loaded;
     for (const job of loaded) {
       if (isTerminal(job)) delete cancelRequestedIds.value[job.id];
     }
   } catch (err: any) {
-    error.value = err.message || 'ジョブ一覧の取得に失敗しました';
+    error.value = errorText(err, 'ジョブ一覧の取得に失敗しました', 'Failed to load jobs');
   } finally {
     loading.value = false;
   }
@@ -144,11 +149,11 @@ function statusBadgeClass(status: string) {
 
 function statusLabel(status: string) {
   switch (status) {
-    case 'running': return '実行中';
-    case 'succeeded': return '成功';
-    case 'failed': return '失敗';
-    case 'queued': return '待機中';
-    case 'canceled': return '取消';
+    case 'running': return tr('実行中');
+    case 'succeeded': return tr('成功');
+    case 'failed': return tr('失敗');
+    case 'queued': return tr('待機中');
+    case 'canceled': return tr('取消');
     default: return status;
   }
 }
@@ -157,7 +162,7 @@ function formatDateTime(iso?: string | null) {
   if (!iso) return '-';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString('ja-JP', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return d.toLocaleString(locale.value === 'ja' ? 'ja-JP' : 'en-US', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 function extractProgress(event: JobEventItem): number | null {
@@ -210,20 +215,20 @@ async function executeCancel() {
     });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
-      throw new Error(data?.error?.message || `ジョブの停止に失敗しました (${res.status})`);
+      throw apiError(res.status, data ?? {}, `ジョブの停止に失敗しました (${res.status})`, `Failed to stop the job (${res.status})`);
     }
     if (data?.status === 'canceled') {
       delete cancelRequestedIds.value[job.id];
-      successMessage.value = 'ジョブを停止しました';
+      successMessage.value = tr('ジョブを停止しました');
       cancelTarget.value = null;
       await fetchJobs();
     } else {
       cancelRequestedIds.value[job.id] = true;
-      successMessage.value = '停止要求を送信しました。プラグインの終了通知で状態が更新されます';
+      successMessage.value = tr('停止要求を送信しました。プラグインの終了通知で状態が更新されます');
       cancelTarget.value = null;
     }
   } catch (err: any) {
-    cancelModalError.value = err?.message || 'ジョブの停止に失敗しました';
+    cancelModalError.value = errorText(err, 'ジョブの停止に失敗しました', 'Failed to stop the job');
     void fetchJobs();
   } finally {
     cancelingJobId.value = null;
@@ -265,12 +270,12 @@ async function executeDelete() {
       });
       if (!res.ok) {
         const data = await res.json().catch(() => null);
-        throw new Error(data?.error?.message || `ジョブ履歴の削除に失敗しました (${res.status})`);
+        throw apiError(res.status, data ?? {}, `ジョブ履歴の削除に失敗しました (${res.status})`, `Failed to delete job history (${res.status})`);
       }
       jobs.value = jobs.value.filter((j) => j.id !== action.job.id);
       delete jobEvents.value[action.job.id];
       if (selectedJobId.value === action.job.id) selectedJobId.value = null;
-      successMessage.value = 'ジョブ履歴を削除しました';
+      successMessage.value = tr('ジョブ履歴を削除しました');
     } else {
       const res = await fetch('/api/v1/jobs', {
         method: 'DELETE',
@@ -278,19 +283,19 @@ async function executeDelete() {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        throw new Error(data?.error?.message || `ジョブ履歴の削除に失敗しました (${res.status})`);
+        throw apiError(res.status, data ?? {}, `ジョブ履歴の削除に失敗しました (${res.status})`, `Failed to delete job history (${res.status})`);
       }
       await fetchJobs();
       const deleted = data?.deleted ?? 0;
       const skipped = data?.skipped ?? 0;
       successMessage.value = skipped > 0
-        ? `${deleted} 件を削除しました。${skipped} 件は実行中・待機中または通知待ちのため残しました`
-        : `${deleted} 件の終了済み履歴を削除しました`;
+        ? tr('{0} 件を削除しました。{1} 件は実行中・待機中または通知待ちのため残しました', { 0: (deleted), 1: (skipped) })
+        : tr('{0} 件の終了済み履歴を削除しました', { 0: (deleted) });
     }
     confirmAction.value = null;
     deleteModalError.value = null;
   } catch (err: any) {
-    deleteModalError.value = err?.message || 'ジョブ履歴の削除に失敗しました';
+    deleteModalError.value = errorText(err, 'ジョブ履歴の削除に失敗しました', 'Failed to delete job history');
   } finally {
     deletingJobId.value = null;
     clearingHistory.value = false;
@@ -315,9 +320,9 @@ onUnmounted(() => {
 <template>
   <AppShell>
     <div class="page jobs-page">
-      <PageHeader title="ジョブ" description="プラグインとリソース操作の実行履歴">
+      <PageHeader :title="tr('ジョブ')" :description="tr('プラグインとリソース操作の実行履歴')">
         <template #actions>
-          <router-link to="/" class="btn btn-secondary btn-sm" id="btn-back-dashboard">概要に戻る</router-link>
+          <router-link to="/" class="btn btn-secondary btn-sm" id="btn-back-dashboard">{{ tr('概要に戻る') }}</router-link>
           <button
             v-if="isAdmin"
             class="btn btn-secondary btn-sm"
@@ -326,11 +331,11 @@ onUnmounted(() => {
             @click="requestClearHistory"
           >
             <AppIcon name="trash" :size="14" />
-            終了済み履歴を削除
+            {{ tr('終了済み履歴を削除') }}
           </button>
           <button class="btn btn-secondary btn-sm" :disabled="loading" id="btn-refresh-jobs" @click="fetchJobs">
             <AppIcon name="refresh" :size="14" />
-            更新
+            {{ tr('更新') }}
           </button>
         </template>
       </PageHeader>
@@ -345,33 +350,33 @@ onUnmounted(() => {
         <span>{{ successMessage }}</span>
       </div>
 
-      <section class="jobs-summary" aria-label="ジョブ集計">
+      <section class="jobs-summary" :aria-label="tr('ジョブ集計')">
         <div class="summary-item">
-          <span class="summary-label">実行中</span>
+          <span class="summary-label">{{ tr('実行中') }}</span>
           <span class="summary-value">{{ counts.running }}</span>
         </div>
         <div class="summary-item">
-          <span class="summary-label">待機中</span>
+          <span class="summary-label">{{ tr('待機中') }}</span>
           <span class="summary-value">{{ counts.queued }}</span>
         </div>
         <div class="summary-item">
-          <span class="summary-label">成功</span>
+          <span class="summary-label">{{ tr('成功') }}</span>
           <span class="summary-value">{{ counts.succeeded }}</span>
         </div>
         <div class="summary-item" :class="{ 'has-failures': counts.failed > 0 }">
-          <span class="summary-label">失敗</span>
+          <span class="summary-label">{{ tr('失敗') }}</span>
           <span class="summary-value">{{ counts.failed }}</span>
         </div>
       </section>
 
       <div v-if="loading && !jobs.length" class="state-box">
         <div class="spinner"></div>
-        <p>ジョブを読み込み中...</p>
+        <p>{{ tr('ジョブを読み込み中...') }}</p>
       </div>
 
       <div v-else-if="!jobs.length" class="state-box" id="empty-jobs">
         <AppIcon name="file" :size="24" />
-        <p>実行されたジョブはありません</p>
+        <p>{{ tr('実行されたジョブはありません') }}</p>
       </div>
 
       <div v-else class="jobs-list" id="jobs-list">
@@ -405,12 +410,12 @@ onUnmounted(() => {
                 class="btn btn-secondary btn-xs job-stop-btn"
                 :id="`btn-stop-job-${job.id}`"
                 :disabled="cancelingJobId === job.id || isCancelPending(job)"
-                :title="isCancelPending(job) ? 'プラグインからの終了通知を待っています' : `ジョブ #${job.id} を停止`"
+                :title="isCancelPending(job) ? tr('プラグインからの終了通知を待っています') : tr('ジョブ #{0} を停止', { 0: (job.id) })"
                 @click.stop="requestCancelJob(job)"
                 @keydown.stop
               >
                 <AppIcon name="stop" :size="12" />
-                {{ cancelingJobId === job.id ? '送信中...' : isCancelPending(job) ? '停止要求済み' : '停止' }}
+                {{  cancelingJobId === job.id ? tr('送信中...') : isCancelPending(job) ? tr('停止要求済み') : tr('停止')  }}
               </button>
               <button
                 v-if="isAdmin && isTerminal(job)"
@@ -418,12 +423,12 @@ onUnmounted(() => {
                 class="btn btn-secondary btn-xs job-delete-btn"
                 :id="`btn-delete-job-${job.id}`"
                 :disabled="deletingJobId === job.id"
-                :title="`ジョブ #${job.id} の履歴を削除`"
+                :title="tr('ジョブ #{0} の履歴を削除', { 0: (job.id) })"
                 @click.stop="requestDeleteJob(job)"
                 @keydown.stop
               >
                 <AppIcon name="trash" :size="13" />
-                削除
+                {{ tr('削除') }}
               </button>
               <span
                 class="badge job-status"
@@ -439,8 +444,8 @@ onUnmounted(() => {
           <div v-if="job.error" class="job-error-line">{{ job.error }}</div>
 
           <div v-if="selectedJobId === job.id" class="job-details-panel" id="job-events-panel" @click.stop>
-            <div v-if="loadingEvents[job.id]" class="panel-note">イベント履歴を読み込み中...</div>
-            <div v-else-if="!jobEvents[job.id]?.length" class="panel-note">記録されたイベントはありません</div>
+            <div v-if="loadingEvents[job.id]" class="panel-note">{{ tr('イベント履歴を読み込み中...') }}</div>
+            <div v-else-if="!jobEvents[job.id]?.length" class="panel-note">{{ tr('記録されたイベントはありません') }}</div>
             <div v-else class="events-log-list">
               <div
                 v-for="evt in jobEvents[job.id]"
@@ -475,18 +480,17 @@ onUnmounted(() => {
       <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="job-stop-modal-title" id="job-stop-modal">
         <div class="modal-header">
           <div>
-            <h3 class="modal-title" id="job-stop-modal-title">ジョブを停止</h3>
-            <div class="modal-subtitle">プラグインの実行を中断します</div>
+            <h3 class="modal-title" id="job-stop-modal-title">{{ tr('ジョブを停止') }}</h3>
+            <div class="modal-subtitle">{{ tr('プラグインの実行を中断します') }}</div>
           </div>
-          <button class="btn-close" type="button" aria-label="閉じる" :disabled="cancelingJobId === cancelTarget.id" @click="closeCancelModal">
+          <button class="btn-close" type="button" :aria-label="tr('閉じる')" :disabled="cancelingJobId === cancelTarget.id" @click="closeCancelModal">
             <AppIcon name="x" :size="18" />
           </button>
         </div>
 
         <div class="modal-body">
           <p class="confirm-message">
-            ジョブ <code>{{ cancelTarget.kind }}</code>（#{{ cancelTarget.id }}）に停止を要求します。
-            処理中の変換は区切りのよい時点で中断され、作成中の一時ファイルは削除されます。既存の出力ファイルや、すでに完了した処理は取り消されません。
+            {{ tr('ジョブ {0}（#{1}）に停止を要求します。処理中の変換は区切りのよい時点で中断され、作成中の一時ファイルは削除されます。既存の出力ファイルや、すでに完了した処理は取り消されません。', { 0: cancelTarget.kind, 1: cancelTarget.id }) }}
           </p>
           <div v-if="cancelModalError" class="alert alert-error" role="alert">
             <AppIcon name="warning" :size="16" />
@@ -502,7 +506,7 @@ onUnmounted(() => {
             :disabled="cancelingJobId === cancelTarget.id"
             @click="closeCancelModal"
           >
-            キャンセル
+            {{ tr('キャンセル') }}
           </button>
           <button
             type="button"
@@ -512,7 +516,7 @@ onUnmounted(() => {
             @click="executeCancel"
           >
             <AppIcon name="stop" :size="13" />
-            {{ cancelingJobId === cancelTarget.id ? '送信中...' : '停止する' }}
+            {{  cancelingJobId === cancelTarget.id ? tr('送信中...') : tr('停止する')  }}
           </button>
         </div>
       </div>
@@ -528,21 +532,21 @@ onUnmounted(() => {
         <div class="modal-header">
           <div>
             <h3 class="modal-title" id="job-delete-modal-title">
-              {{ confirmAction.type === 'single' ? 'ジョブ履歴を削除' : '終了済み履歴を削除' }}
+              {{  confirmAction.type === 'single' ? tr('ジョブ履歴を削除') : tr('終了済み履歴を削除')  }}
             </h3>
-            <div class="modal-subtitle">この操作は元に戻せません</div>
+            <div class="modal-subtitle">{{ tr('この操作は元に戻せません') }}</div>
           </div>
-          <button class="btn-close" type="button" aria-label="閉じる" :disabled="!!deletingJobId || clearingHistory" @click="closeDeleteModal">
+          <button class="btn-close" type="button" :aria-label="tr('閉じる')" :disabled="!!deletingJobId || clearingHistory" @click="closeDeleteModal">
             <AppIcon name="x" :size="18" />
           </button>
         </div>
 
         <div class="modal-body">
           <p v-if="confirmAction.type === 'single'" class="confirm-message">
-            ジョブ <code>{{ confirmAction.job.kind }}</code>（#{{ confirmAction.job.id }}）の履歴とイベントを削除します。監査ログは保持されます。
+            {{ tr('ジョブ {0}（#{1}）の履歴とイベントを削除します。監査ログは保持されます。', { 0: confirmAction.job.kind, 1: confirmAction.job.id }) }}
           </p>
           <p v-else class="confirm-message">
-            終了済みのジョブ履歴を削除します。実行中・待機中のジョブと、通知の送信待ちのジョブは残します。監査ログは保持されます。
+            {{ tr('終了済みのジョブ履歴を削除します。実行中・待機中のジョブと、通知の送信待ちのジョブは残します。監査ログは保持されます。') }}
           </p>
           <div v-if="deleteModalError" class="alert alert-error" role="alert">
             <AppIcon name="warning" :size="16" />
@@ -558,7 +562,7 @@ onUnmounted(() => {
             :disabled="!!deletingJobId || clearingHistory"
             @click="closeDeleteModal"
           >
-            キャンセル
+            {{ tr('キャンセル') }}
           </button>
           <button
             type="button"
@@ -568,7 +572,7 @@ onUnmounted(() => {
             @click="executeDelete"
           >
             <AppIcon name="trash" :size="14" />
-            {{ deletingJobId || clearingHistory ? '削除中...' : '削除する' }}
+            {{  deletingJobId || clearingHistory ? tr('削除中...') : tr('削除する')  }}
           </button>
         </div>
       </div>

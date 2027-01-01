@@ -51,7 +51,7 @@ test.describe('URL Downloader and Torrent Plugins', () => {
 
     const card = page.locator('#plugin-card-mop-download');
     await expect(card).toBeVisible({ timeout: 15000 });
-    await expect(card).toContainText('URL Downloader');
+    await expect(card).toContainText('URL ダウンローダー');
     await waitPluginRunning(page, 'mop.download');
     await expect(page.locator('#btn-enable-mop-download')).toHaveCount(0);
 
@@ -68,7 +68,7 @@ test.describe('URL Downloader and Torrent Plugins', () => {
     await page.waitForURL('http://127.0.0.1:18999/download');
     const customEl = page.locator('mop-plugin-download');
     await expect(customEl).toBeVisible({ timeout: 10000 });
-    await expect(customEl).toContainText('URL Downloader (mop.download)');
+    await expect(customEl).toContainText('URL ダウンローダー (mop.download)');
 
     // Invalid URL is rejected by the plugin job and surfaces as a failed job.
     await customEl.locator('[data-test="download-url"]').fill('ftp://example.com/archive.zip');
@@ -96,7 +96,7 @@ test.describe('URL Downloader and Torrent Plugins', () => {
 
     const card = page.locator('#plugin-card-mop-torrent');
     await expect(card).toBeVisible({ timeout: 15000 });
-    await expect(card).toContainText('Torrent Client');
+    await expect(card).toContainText('Torrent クライアント');
     await waitPluginRunning(page, 'mop.torrent');
     await expect(page.locator('#btn-enable-mop-torrent')).toHaveCount(0);
 
@@ -112,7 +112,7 @@ test.describe('URL Downloader and Torrent Plugins', () => {
     await page.waitForURL('http://127.0.0.1:18999/torrent');
     const customEl = page.locator('mop-plugin-torrent');
     await expect(customEl).toBeVisible({ timeout: 10000 });
-    await expect(customEl).toContainText('Torrent Client (mop.torrent)');
+    await expect(customEl).toContainText('Torrent クライアント (mop.torrent)');
 
     // Neither field filled.
     await customEl.locator('[data-test="btn-torrent-add"]').click();

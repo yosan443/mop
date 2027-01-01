@@ -1,6 +1,6 @@
 //! Permissions for files and directories created in user-facing manga output.
 //!
-//! Converted archives must be readable by media servers (for example Komga)
+//! Converted archives must be readable by media servers
 //! even when the configured output/publish directory carries a restrictive
 //! default ACL. Existing directories are never modified here: only files and
 //! directories created by the manga plugin are adjusted.

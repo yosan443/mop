@@ -110,11 +110,11 @@ session_hours = 12
 dir = "/var/lib/mop/backups"
 
 [resources.systemd]
-units = ["caddy.service", "nginx.service"]
+units = []
 allow_actions = ["start", "stop", "restart"]
 
 [resources.docker]
-containers = ["komga"]
+containers = []
 label_selector = "mop.managed=true"
 allow_actions = ["start", "stop", "restart"]
 
@@ -124,6 +124,16 @@ allow_actions = ["start", "stop", "restart"]
 # topic = "mop"
 # bearer_file = "/etc/mop/webhook-token"
 ```
+
+allowlist は空で初期化されます。管理者はログイン後に `/settings` で実際の systemd ユニット / Docker コンテナ候補を取得し、管理する対象を選択して保存・適用します。候補取得や選択だけではリソースは表示・操作されません。
+
+systemd ユニットを新たに管理対象にした場合、D-Bus 操作の許可ルールを root で再生成する必要があります。設定適用後に画面へ表示されるコマンドをコピーして実行してください。
+
+```bash
+sudo mop --config /etc/mop/config.toml polkit-rules --output /etc/polkit-1/rules.d/50-mop.rules
+```
+
+Web 画面は root 権限へ自動昇格せず、polkit ルールの書き換えも行いません。Docker コンテナの操作にはこの手順は不要です (Engine API の接続権限のみ必要)。
 
 ### 3.1.1 Docker コンテナを管理する場合の権限設定
 

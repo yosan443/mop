@@ -192,11 +192,11 @@ dir = "${TMP_DIR}/var/lib/mop/plugins"
 dir = "${TMP_DIR}/backups"
 
 [resources.systemd]
-units = ["caddy.service"]
+units = ["test.service"]
 allow_actions = ["restart"]
 
 [resources.docker]
-containers = ["komga"]
+containers = []
 label_selector = "mop.managed=true"
 allow_actions = ["restart"]
 EOF
@@ -204,7 +204,7 @@ EOF
 echo "  Testing 'mop polkit-rules'..."
 POLKIT_OUTPUT="$("${MOP_BIN}" --config "${TEST_CONFIG}" polkit-rules)"
 echo "${POLKIT_OUTPUT}" | grep -q "polkit.addRule"
-echo "${POLKIT_OUTPUT}" | grep -q "caddy.service"
+echo "${POLKIT_OUTPUT}" | grep -q "test.service"
 echo "  ✓ polkit rules generated successfully"
 
 # 3.3 Start daemon and verify endpoints

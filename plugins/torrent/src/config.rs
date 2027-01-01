@@ -100,6 +100,7 @@ impl TorrentConfig {
         serde_json::json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "title": "TorrentConfig",
+            "title_ja": "Torrent 設定",
             "type": "object",
             "properties": {
                 "download_dir": {
@@ -107,14 +108,18 @@ impl TorrentConfig {
                     "format": "path",
                     "default": default_download,
                     "title": "Download directory",
-                    "description": "Existing destination directory for downloaded files. External directories are allowed when already present, writable by the plugin user, free of symlinks, and not protected system locations. The directory is never created automatically."
+                    "description": "Existing destination directory for downloaded files. External directories are allowed when already present, writable by the plugin user, free of symlinks, and not protected system locations. The directory is never created automatically.",
+                    "title_ja": "ダウンロード先ディレクトリ",
+                    "description_ja": "ダウンロードしたファイルの保存先。既存のディレクトリで、プラグインユーザーが書き込め、シンボリックリンクを含まず、保護されたシステム領域でなければ外部パスも指定できます。ディレクトリは自動作成されません。"
                 },
                 "state_dir": {
                     "type": "string",
                     "format": "path",
                     "default": default_state,
                     "title": "State directory",
-                    "description": "Existing directory for librqbit session persistence (must be inside the managed torrents root and must not overlap download_dir; never created automatically)"
+                    "description": "Existing directory for librqbit session persistence (must be inside the managed torrents root and must not overlap download_dir; never created automatically)",
+                    "title_ja": "状態ディレクトリ",
+                    "description_ja": "librqbit のセッション保存用の既存ディレクトリ（管理対象の torrents ルート内にあり、download_dir と重複してはなりません。自動作成されません）"
                 },
                 "listen_port": {
                     "type": "integer",
@@ -122,25 +127,33 @@ impl TorrentConfig {
                     "maximum": 65535,
                     "default": default_listen_port(),
                     "title": "Listen port",
-                    "description": "BitTorrent peer listen port (0 lets the OS choose a free port)"
+                    "description": "BitTorrent peer listen port (0 lets the OS choose a free port)",
+                    "title_ja": "待受ポート",
+                    "description_ja": "BitTorrent ピアの待受ポート（0 で OS が空きポートを自動選択）"
                 },
                 "enable_dht": {
                     "type": "boolean",
                     "default": true,
                     "title": "Enable DHT",
-                    "description": "Enable the DHT for peer discovery"
+                    "description": "Enable the DHT for peer discovery",
+                    "title_ja": "DHT を有効にする",
+                    "description_ja": "ピア探索のため DHT を有効にする"
                 },
                 "enable_utp": {
                     "type": "boolean",
                     "default": true,
                     "title": "Enable uTP",
-                    "description": "Enable uTP peer connections in addition to TCP. Disable for TCP-only compatibility."
+                    "description": "Enable uTP peer connections in addition to TCP. Disable for TCP-only compatibility.",
+                    "title_ja": "uTP を有効にする",
+                    "description_ja": "TCP に加えて uTP のピア接続を有効にする。TCP のみの互換性が必要なら無効にする"
                 },
                 "allow_private_networks": {
                     "type": "boolean",
                     "default": false,
                     "title": "Allow private networks",
-                    "description": "Allow fetching .torrent URLs from loopback/private networks (link-local stays blocked)"
+                    "description": "Allow fetching .torrent URLs from loopback/private networks (link-local stays blocked)",
+                    "title_ja": "プライベートネットワークを許可",
+                    "description_ja": "ループバック・プライベートネットワークから .torrent URL を取得することを許可（リンクローカルは拒否）"
                 }
             }
         })

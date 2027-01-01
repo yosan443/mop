@@ -2,9 +2,11 @@
 import { computed, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
-import { usePluginStore, parsePluginManifest, pluginPrimaryRoute } from '../stores/plugins';
+import { usePluginStore, parsePluginManifest, pluginPrimaryRoute, localizedPluginName, localizedPluginNavTitle } from '../stores/plugins';
 import { useThemeStore } from '../stores/theme';
 import AppIcon from '../components/AppIcon.vue';
+import LanguageSwitcher from '../components/LanguageSwitcher.vue';
+import { t } from '../i18n';
 
 const authStore = useAuthStore();
 const pluginStore = usePluginStore();
@@ -13,6 +15,13 @@ const route = useRoute();
 const router = useRouter();
 
 const isAdmin = computed(() => authStore.user?.role === 'admin');
+const roleLabel = computed(() => {
+  const role = authStore.user?.role;
+  if (role === 'admin') return t('管理者', 'Administrator');
+  if (role === 'operator') return t('操作者', 'Operator');
+  if (role === 'viewer') return t('閲覧者', 'Viewer');
+  return role ?? '';
+});
 
 const pluginLinks = computed(() => {
   return pluginStore.plugins
@@ -25,8 +34,8 @@ const pluginLinks = computed(() => {
       if (!firstRoute) return null;
       return {
         id: p.id,
-        name: manifest?.name ?? p.name,
-        title: ui.nav.title || manifest?.name || p.name,
+        name: localizedPluginName(p),
+        title: localizedPluginNavTitle(p),
         icon: ui.nav.icon || 'plugins',
         route: firstRoute,
       };
@@ -56,10 +65,10 @@ onMounted(() => {
 
 <template>
   <div class="app-shell">
-    <a class="skip-link" href="#main-content">本文へ移動</a>
+    <a class="skip-link" href="#main-content">{{  t('本文へ移動', 'Skip to content')  }}</a>
 
-    <aside class="sidebar" aria-label="メインナビゲーション">
-      <router-link to="/" class="brand" aria-label="mop ホーム">
+    <aside class="sidebar" :aria-label="t('メインナビゲーション', 'Main navigation')">
+      <router-link to="/" class="brand" :aria-label="t('mop ホーム', 'mop home')">
         <span class="brand-word">mop</span>
         <span class="brand-meta">master-of-process</span>
       </router-link>
@@ -67,15 +76,15 @@ onMounted(() => {
       <nav class="sidebar-nav">
         <RouterLink to="/" class="nav-link" :class="{ 'is-active': isActive('/') }">
           <AppIcon name="overview" class="nav-icon" />
-          <span>概要</span>
+          <span>{{  t('概要', 'Overview')  }}</span>
         </RouterLink>
         <RouterLink id="nav-jobs" to="/jobs" class="nav-link" :class="{ 'is-active': isActive('/jobs') }">
           <AppIcon name="jobs" class="nav-icon" />
-          <span>ジョブ</span>
+          <span>{{  t('ジョブ', 'Jobs')  }}</span>
         </RouterLink>
 
         <template v-if="pluginLinks.length">
-          <div class="nav-section-label">ツール</div>
+          <div class="nav-section-label">{{  t('ツール', 'Tools')  }}</div>
           <RouterLink
             v-for="item in pluginLinks"
             :key="item.id"
@@ -89,14 +98,14 @@ onMounted(() => {
         </template>
 
         <template v-if="isAdmin">
-          <div class="nav-section-label">管理</div>
+          <div class="nav-section-label">{{  t('管理', 'Administration')  }}</div>
           <RouterLink id="nav-plugins" to="/plugins" class="nav-link" :class="{ 'is-active': isActive('/plugins') }">
             <AppIcon name="plugins" class="nav-icon" />
-            <span>プラグイン</span>
+            <span>{{  t('プラグイン', 'Plugins')  }}</span>
           </RouterLink>
           <RouterLink to="/settings" class="nav-link" :class="{ 'is-active': route.path === '/settings' }">
             <AppIcon name="settings" class="nav-icon" />
-            <span>ホスト設定</span>
+            <span>{{  t('ホスト設定', 'Host settings')  }}</span>
           </RouterLink>
           <RouterLink
             id="nav-users"
@@ -105,7 +114,7 @@ onMounted(() => {
             :class="{ 'is-active': route.path === '/settings/users' }"
           >
             <AppIcon name="users" class="nav-icon" />
-            <span>ユーザー</span>
+            <span>{{  t('ユーザー', 'Users')  }}</span>
           </RouterLink>
           <RouterLink
             to="/settings/backup"
@@ -113,7 +122,7 @@ onMounted(() => {
             :class="{ 'is-active': route.path === '/settings/backup' }"
           >
             <AppIcon name="backup" class="nav-icon" />
-            <span>バックアップ</span>
+            <span>{{  t('バックアップ', 'Backup')  }}</span>
           </RouterLink>
         </template>
       </nav>
@@ -122,16 +131,17 @@ onMounted(() => {
         <div class="user-summary">
           <div style="min-width: 0">
             <div id="current-username" class="user-name">{{ authStore.user?.username ?? '' }}</div>
-            <div id="current-user-role" class="user-role">{{ authStore.user?.role ?? '' }}</div>
+            <div id="current-user-role" class="user-role">{{ roleLabel }}</div>
           </div>
         </div>
         <div class="sidebar-actions">
+          <LanguageSwitcher select-id="locale-select-desktop" />
           <button
             id="btn-toggle-theme"
             type="button"
             class="icon-btn"
-            :aria-label="themeStore.theme === 'dark' ? 'ライトテーマに切替' : 'ダークテーマに切替'"
-            :title="themeStore.theme === 'dark' ? 'ライトテーマ' : 'ダークテーマ'"
+            :aria-label="themeStore.theme === 'dark' ? t('ライトテーマに切替', 'Switch to light theme') : t('ダークテーマに切替', 'Switch to dark theme')"
+            :title="themeStore.theme === 'dark' ? t('ライトテーマ', 'Light theme') : t('ダークテーマ', 'Dark theme')"
             @click="themeStore.toggle()"
           >
             <AppIcon :name="themeStore.theme === 'dark' ? 'sun' : 'moon'" :size="17" />
@@ -140,8 +150,8 @@ onMounted(() => {
             id="btn-logout"
             type="button"
             class="icon-btn"
-            aria-label="ログアウト"
-            title="ログアウト"
+            :aria-label="t('ログアウト', 'Sign out')"
+            :title="t('ログアウト', 'Sign out')"
             @click="handleLogout"
           >
             <AppIcon name="logout" :size="17" />
@@ -151,19 +161,20 @@ onMounted(() => {
     </aside>
 
     <header class="mobile-topbar">
-      <router-link to="/" class="brand" aria-label="mop ホーム">
+      <router-link to="/" class="brand" :aria-label="t('mop ホーム', 'mop home')">
         <span class="brand-word">mop</span>
       </router-link>
       <div class="mobile-topbar-actions">
+        <LanguageSwitcher select-id="locale-select-mobile" />
         <button
           type="button"
           class="icon-btn"
-          :aria-label="themeStore.theme === 'dark' ? 'ライトテーマに切替' : 'ダークテーマに切替'"
+          :aria-label="themeStore.theme === 'dark' ? t('ライトテーマに切替', 'Switch to light theme') : t('ダークテーマに切替', 'Switch to dark theme')"
           @click="themeStore.toggle()"
         >
           <AppIcon :name="themeStore.theme === 'dark' ? 'sun' : 'moon'" :size="17" />
         </button>
-        <button type="button" class="icon-btn" aria-label="ログアウト" @click="handleLogout">
+        <button type="button" class="icon-btn" :aria-label="t('ログアウト', 'Sign out')" @click="handleLogout">
           <AppIcon name="logout" :size="17" />
         </button>
       </div>
@@ -173,14 +184,14 @@ onMounted(() => {
       <slot />
     </main>
 
-    <nav class="mobile-bottom-nav" aria-label="モバイルナビゲーション">
+    <nav class="mobile-bottom-nav" :aria-label="t('モバイルナビゲーション', 'Mobile navigation')">
       <RouterLink to="/" class="mobile-nav-link" :class="{ 'router-link-active': isActive('/') }">
         <AppIcon name="overview" :size="19" />
-        <span>概要</span>
+        <span>{{  t('概要', 'Overview')  }}</span>
       </RouterLink>
       <RouterLink to="/jobs" class="mobile-nav-link" :class="{ 'router-link-active': isActive('/jobs') }">
         <AppIcon name="jobs" :size="19" />
-        <span>ジョブ</span>
+        <span>{{  t('ジョブ', 'Jobs')  }}</span>
       </RouterLink>
       <template v-if="isAdmin">
         <RouterLink
@@ -189,7 +200,7 @@ onMounted(() => {
           :class="{ 'router-link-active': isActive('/plugins') }"
         >
           <AppIcon name="plugins" :size="19" />
-          <span>プラグイン</span>
+          <span>{{  t('プラグイン', 'Plugins')  }}</span>
         </RouterLink>
         <RouterLink
           to="/settings"
@@ -197,7 +208,7 @@ onMounted(() => {
           :class="{ 'router-link-active': route.path.startsWith('/settings') }"
         >
           <AppIcon name="settings" :size="19" />
-          <span>設定</span>
+          <span>{{  t('設定', 'Settings')  }}</span>
         </RouterLink>
       </template>
     </nav>

@@ -3,6 +3,71 @@
  * Isolated from host internals (no import of Vue, Pinia, or Vue Router).
  * Context: { pluginId, apiBaseUrl, currentUser, theme, callRpc, showNotification }
  */
+
+const PLUGIN_MESSAGES_EN = {
+  'magnet リンク、.torrent URL、または .torrent ファイルから追加します (librqbit)': 'Add a magnet link, .torrent URL, or .torrent file (librqbit)',
+  'torrent の追加・操作には operator 以上の権限が必要です。': 'Adding and controlling torrents requires the operator role or higher.',
+  'magnet リンク': 'Magnet link',
+  '.torrent ファイル (最大 10 MiB)': '.torrent file (up to 10 MiB)',
+  'ここに .torrent をドロップ': 'Drop a .torrent file here',
+  'または右のボタンから選択': 'or choose it with the file picker',
+  'クリア': 'Clear',
+  'torrent を追加': 'Add torrent',
+  'magnet リンク、URL、ファイルのうち 1 つだけ指定してください。': 'Specify exactly one of: magnet link, URL, or file.',
+  'torrent 一覧': 'Torrents',
+  '更新': 'Refresh',
+  'torrent 一覧を読み込み中...': 'Loading torrents...',
+  'operator 以上の権限で表示できます': 'Visible with the operator role or higher',
+  '追加キュー / エラー': 'Add queue / errors',
+  'magnet 解決や URL 取得は非同期で処理されます': 'Magnet resolution and URL fetching are processed asynchronously',
+  '追加待ちはありません': 'Nothing is waiting to be added',
+  '実行結果 / エラー': 'Result / error',
+  '準備完了。magnet リンク、.torrent URL、または .torrent ファイルを指定してください。': 'Ready. Specify a magnet link, .torrent URL, or .torrent file.',
+  'torrent の削除': 'Remove torrent',
+  'ダウンロード済みファイルも削除する': 'Also delete downloaded files',
+  'ファイル削除は現在の download_dir、または設定変更前の既定保存先 (<managed root>/output) 配下にあることを検証してから実行されます。それ以外は拒否されます。': 'File deletion is allowed only after verifying the files are inside the current download_dir or the previous default destination (<managed root>/output). Anything else is rejected.',
+  'キャンセル': 'Cancel',
+  '削除する': 'Delete',
+  'エラー: 空の .torrent ファイルは使用できません': 'Error: an empty .torrent file cannot be used',
+  'エラー: .torrent ファイルは 10 MiB 以下にしてください': 'Error: the .torrent file must be 10 MiB or smaller',
+  '{0} を読み込み中...': 'Loading {0}...',
+  'ファイル内容が空です': 'The file is empty',
+  '{0} を選択しました。torrent を追加を押してください。': 'Selected {0}. Press Add torrent to continue.',
+  'エラー: .torrent ファイルの読み込みに失敗しました: {0}': 'Error: failed to read the .torrent file: {0}',
+  'エラー: torrent の追加には operator 以上の権限が必要です': 'Error: adding torrents requires the operator role or higher',
+  'エラー: magnet リンクまたは .torrent URL を入力してください（.torrent ファイルも選択できます）': 'Error: enter a magnet link or .torrent URL (you can also choose a .torrent file)',
+  'エラー: magnet リンク、.torrent URL、.torrent ファイルはどちらか一方だけ入力してください': 'Error: specify only one of magnet link, .torrent URL, or .torrent file',
+  'torrent を追加中...': 'Adding torrent...',
+  'torrent 追加リクエストを受け付けました{0}。\n処理状況は「追加キュー / エラー」に表示されます。': 'Torrent add request accepted{0}.\nProgress is shown in "Add queue / errors".',
+  'torrent の追加をキューに受け付けました': 'Queued the torrent addition',
+  'torrent 追加エラー:\n': 'Torrent add error:\n',
+  '{0} を実行中...': 'Running {0}...',
+  '{0} を実行しました': 'Executed {0}',
+  '{0} エラー:\n': '{0} error:\n',
+  'torrent を削除中...': 'Removing torrent...',
+  'torrent を削除しました': 'Removed the torrent',
+  'torrent 削除エラー:\n': 'Torrent removal error:\n',
+  'torrent 一覧の取得に失敗しました: {0}': 'Failed to load torrents: {0}',
+  '追加キューの取得に失敗しました: {0}': 'Failed to load the add queue: {0}',
+  '待機中': 'Pending',
+  '処理中': 'Processing',
+  '追加済み': 'Added',
+  '失敗': 'Failed',
+  '.torrent ファイル': '.torrent file',
+  'トラッカー: {0}': 'Trackers: {0}',
+  '閉じる': 'Dismiss',
+  '追加キュー操作エラー:\n': 'Add queue action error:\n',
+  '診断情報を取得中...': 'Fetching diagnostics...',
+  '診断情報を実行結果欄に表示しました': 'Diagnostics were shown in the result output',
+  '診断エラー:\n': 'Diagnostics error:\n',
+  'torrent はまだありません': 'No torrents yet',
+  '診断': 'Diagnose',
+  '再開': 'Resume',
+  '一時停止': 'Pause',
+  '削除': 'Remove',
+  '下り {0} / 上り {1} / ピア: {2}': 'Down {0} / Up {1} / Peers: {2}',
+  '保存先: {0}': 'Destination: {0}',
+};
 const MAX_TORRENT_FILE_BYTES = 10 * 1024 * 1024;
 const POLL_INTERVAL_MS = 20000;
 
@@ -10,6 +75,8 @@ class MopPluginTorrent extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
+    this._localeHandler = this.onLocaleChange.bind(this);
+    this._outputText = undefined;
     this._context = null;
     this._themeHandler = this.onThemeChange.bind(this);
     this._visibilityHandler = this.onVisibilityChange.bind(this);
@@ -37,6 +104,7 @@ class MopPluginTorrent extends HTMLElement {
 
   connectedCallback() {
     window.addEventListener('mop:theme', this._themeHandler);
+    window.addEventListener('mop:locale', this._localeHandler);
     document.addEventListener('visibilitychange', this._visibilityHandler);
     this.render();
     this.startPolling();
@@ -44,6 +112,7 @@ class MopPluginTorrent extends HTMLElement {
 
   disconnectedCallback() {
     window.removeEventListener('mop:theme', this._themeHandler);
+    window.removeEventListener('mop:locale', this._localeHandler);
     document.removeEventListener('visibilitychange', this._visibilityHandler);
     this.stopPolling();
     this._fileReadToken += 1;
@@ -92,6 +161,90 @@ class MopPluginTorrent extends HTMLElement {
       clearInterval(this._pollTimer);
       this._pollTimer = null;
     }
+  }
+
+
+  get currentLocale() {
+    const raw = (this._context && this._context.locale) || document.documentElement.lang || (typeof navigator !== 'undefined' && navigator.language) || 'ja';
+    return String(raw).toLowerCase().startsWith('ja') ? 'ja' : 'en';
+  }
+
+  pick(ja, en) {
+    return this.currentLocale === 'ja' ? ja : en;
+  }
+
+  tr(ja, params) {
+    const template = this.currentLocale === 'en' ? (PLUGIN_MESSAGES_EN[ja] ?? ja) : ja;
+    return String(template).replace(/\{(\d+)\}/g, (match, index) => {
+      if (!params) return match;
+      const value = params[index] !== undefined ? params[index] : params[Number(index)];
+      return value !== undefined ? String(value) : match;
+    });
+  }
+
+  onLocaleChange(e) {
+    const next = e && e.detail && e.detail.locale;
+    if (next !== 'ja' && next !== 'en') return;
+    if (this._context) this._context.locale = next;
+    const state = this.captureUiState();
+    this.render();
+    this.restoreUiState(state);
+    this.afterLocaleRender();
+  }
+
+  captureUiState() {
+    const root = this.shadowRoot;
+    const fields = {};
+    if (root) {
+      root.querySelectorAll('input[id], textarea[id], select[id]').forEach((el) => {
+        if (el.type === 'file') return;
+        fields[el.id] = { value: el.value, checked: !!el.checked, type: el.type };
+      });
+    }
+    const doctor = root && root.getElementById('doctor-results');
+    const removeModal = root && root.getElementById('remove-modal');
+    return {
+      fields,
+      activeTab: this._activeTab,
+      doctor: doctor ? {
+        display: doctor.style.display,
+        statusHtml: root.getElementById('doctor-status-line')?.innerHTML || '',
+        checksHtml: root.getElementById('doctor-checks-list')?.innerHTML || '',
+      } : null,
+      removeOpen: !!(removeModal && removeModal.classList.contains('open')),
+    };
+  }
+
+  restoreUiState(state) {
+    if (!state || !this.shadowRoot) return;
+    for (const [id, saved] of Object.entries(state.fields || {})) {
+      const el = this.shadowRoot.getElementById(id);
+      if (!el) continue;
+      if (saved.type === 'checkbox' || saved.type === 'radio') el.checked = saved.checked;
+      else el.value = saved.value;
+    }
+    if (state.activeTab && typeof this.switchTab === 'function') this.switchTab(state.activeTab);
+    if (state.doctor) {
+      const box = this.shadowRoot.getElementById('doctor-results');
+      const status = this.shadowRoot.getElementById('doctor-status-line');
+      const checks = this.shadowRoot.getElementById('doctor-checks-list');
+      if (box) box.style.display = state.doctor.display;
+      if (status) status.innerHTML = state.doctor.statusHtml;
+      if (checks) checks.innerHTML = state.doctor.checksHtml;
+    }
+    if (state.removeOpen) {
+      const modal = this.shadowRoot.getElementById('remove-modal');
+      if (modal) modal.classList.add('open');
+      const torrent = this._pendingRemove && typeof this.findTorrent === 'function' ? this.findTorrent(this._pendingRemove) : null;
+      const nameEl = this.shadowRoot.getElementById('remove-modal-name');
+      if (torrent && nameEl) nameEl.textContent = torrent.name || torrent.info_hash || this._pendingRemove;
+    }
+  }
+
+  afterLocaleRender() {
+    if (this._selectedFile) this.updateFileInfo();
+    if (this._torrentsLoaded) this.renderTorrents();
+    if (this._additionsLoaded) this.renderAdditions();
   }
 
   render() {
@@ -488,18 +641,18 @@ class MopPluginTorrent extends HTMLElement {
           <div class="title-group">
             <span class="title-mark" aria-hidden="true">T</span>
             <div>
-              <h2>Torrent Client (mop.torrent)</h2>
-              <p class="subtitle">magnet リンク、.torrent URL、または .torrent ファイルから追加します (librqbit)</p>
+              <h2>${this.pick('Torrent クライアント (mop.torrent)', 'Torrent Client (mop.torrent)')}</h2>
+              <p class="subtitle">${this.tr('magnet リンク、.torrent URL、または .torrent ファイルから追加します (librqbit)')}</p>
             </div>
           </div>
         </div>
 
-        ${operable ? '' : '<div class="notice" data-test="torrent-permission-notice">torrent の追加・操作には operator 以上の権限が必要です。</div>'}
+        ${operable ? '' : '<div class="notice" data-test="torrent-permission-notice">' + this.tr('torrent の追加・操作には operator 以上の権限が必要です。') + '</div>'}
 
         <div class="form-card">
           <div class="form-row">
             <div class="form-group">
-              <label for="torrent-magnet">magnet リンク</label>
+              <label for="torrent-magnet">${this.tr('magnet リンク')}</label>
               <input type="text" id="torrent-magnet" data-test="torrent-magnet" placeholder="magnet:?xt=urn:btih:..." ${operable ? '' : 'disabled'} autocomplete="off" />
             </div>
             <div class="form-group">
@@ -509,58 +662,56 @@ class MopPluginTorrent extends HTMLElement {
           </div>
 
           <div class="file-section">
-            <label for="torrent-file">.torrent ファイル (最大 10 MiB)</label>
+            <label for="torrent-file">${this.tr('.torrent ファイル (最大 10 MiB)')}</label>
             <div class="dropzone" id="torrent-dropzone" data-test="torrent-dropzone">
-              <span class="dropzone-text"><strong>ここに .torrent をドロップ</strong> または右のボタンから選択</span>
+              <span class="dropzone-text"><strong>${this.tr('ここに .torrent をドロップ')}</strong> ${this.tr('または右のボタンから選択')}</span>
               <input type="file" id="torrent-file" data-test="torrent-file" accept=".torrent,application/x-bittorrent" ${operable ? '' : 'disabled'} />
             </div>
             <div class="file-info" id="torrent-file-info" data-test="torrent-file-info">
               <span class="file-info-name" id="torrent-file-info-name"></span>
-              <button type="button" id="btn-torrent-file-clear" data-test="btn-torrent-file-clear" class="btn-secondary btn-xs">クリア</button>
+              <button type="button" id="btn-torrent-file-clear" data-test="btn-torrent-file-clear" class="btn-secondary btn-xs">${this.tr('クリア')}</button>
             </div>
           </div>
 
           <div class="actions-row">
-            <button id="btn-torrent-add" data-test="btn-torrent-add" type="button" class="btn-primary" ${operable ? '' : 'disabled'}>torrent を追加</button>
+            <button id="btn-torrent-add" data-test="btn-torrent-add" type="button" class="btn-primary" ${operable ? '' : 'disabled'}>${this.tr('torrent を追加')}</button>
           </div>
-          <p class="subtitle">magnet リンク、URL、ファイルのうち 1 つだけ指定してください。</p>
+          <p class="subtitle">${this.tr('magnet リンク、URL、ファイルのうち 1 つだけ指定してください。')}</p>
         </div>
 
         <div class="list-header">
-          <h3>torrent 一覧</h3>
-          <button id="btn-torrent-refresh" data-test="btn-torrent-refresh" type="button" class="btn-secondary btn-xs">更新</button>
+          <h3>${this.tr('torrent 一覧')}</h3>
+          <button id="btn-torrent-refresh" data-test="btn-torrent-refresh" type="button" class="btn-secondary btn-xs">${this.tr('更新')}</button>
         </div>
         <div id="torrent-list" class="torrent-list" data-test="torrent-list">
-          <div class="empty">${operable ? 'torrent 一覧を読み込み中...' : 'operator 以上の権限で表示できます'}</div>
+          <div class="empty">${operable ? this.tr('torrent 一覧を読み込み中...') : this.tr('operator 以上の権限で表示できます')}</div>
         </div>
 
         <div class="list-header" data-test="torrent-additions-header">
-          <h3>追加キュー / エラー</h3>
-          <span class="subtitle">magnet 解決や URL 取得は非同期で処理されます</span>
+          <h3>${this.tr('追加キュー / エラー')}</h3>
+          <span class="subtitle">${this.tr('magnet 解決や URL 取得は非同期で処理されます')}</span>
         </div>
         <div id="torrent-additions" class="torrent-list" data-test="torrent-additions">
-          <div class="empty">追加待ちはありません</div>
+          <div class="empty">${this.tr('追加待ちはありません')}</div>
         </div>
 
         <div class="output-section">
-          <span class="output-label">実行結果 / エラー</span>
-          <div id="output" class="output-box" data-test="torrent-output" role="status">準備完了。magnet リンク、.torrent URL、または .torrent ファイルを指定してください。</div>
+          <span class="output-label">${this.tr('実行結果 / エラー')}</span>
+          <div id="output" class="output-box" data-test="torrent-output" role="status">${this.tr('準備完了。magnet リンク、.torrent URL、または .torrent ファイルを指定してください。')}</div>
         </div>
 
         <div id="remove-modal" class="modal-overlay" data-test="torrent-remove-modal">
           <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="remove-modal-title">
-            <h3 id="remove-modal-title">torrent の削除</h3>
+            <h3 id="remove-modal-title">${this.tr('torrent の削除')}</h3>
             <p id="remove-modal-name" class="modal-name"></p>
             <label class="modal-check">
               <input type="checkbox" id="torrent-delete-files" data-test="torrent-delete-files" />
-              <span>ダウンロード済みファイルも削除する</span>
+              <span>${this.tr('ダウンロード済みファイルも削除する')}</span>
             </label>
-            <p class="modal-note">
-              ファイル削除は現在の download_dir、または設定変更前の既定保存先 (<managed root>/output) 配下にあることを検証してから実行されます。それ以外は拒否されます。
-            </p>
+            <p class="modal-note">${this.tr('ファイル削除は現在の download_dir、または設定変更前の既定保存先 (<managed root>/output) 配下にあることを検証してから実行されます。それ以外は拒否されます。')}</p>
             <div class="modal-actions">
-              <button id="btn-remove-cancel" data-test="btn-remove-cancel" type="button" class="btn-secondary">キャンセル</button>
-              <button id="btn-remove-confirm" data-test="btn-remove-confirm" type="button" class="btn-danger">削除する</button>
+              <button id="btn-remove-cancel" data-test="btn-remove-cancel" type="button" class="btn-secondary">${this.tr('キャンセル')}</button>
+              <button id="btn-remove-confirm" data-test="btn-remove-confirm" type="button" class="btn-danger">${this.tr('削除する')}</button>
             </div>
           </div>
         </div>
@@ -568,6 +719,7 @@ class MopPluginTorrent extends HTMLElement {
     `;
 
     this.bindEvents();
+    if (this._outputText !== undefined) this.setOutput(this._outputText);
   }
 
   bindEvents() {
@@ -640,6 +792,7 @@ class MopPluginTorrent extends HTMLElement {
   }
 
   setOutput(text) {
+    this._outputText = text;
     const el = this.shadowRoot?.getElementById('output');
     if (el) el.textContent = text;
   }
@@ -674,26 +827,26 @@ class MopPluginTorrent extends HTMLElement {
     }
     const token = ++this._fileReadToken;
     if (file.size === 0) {
-      this.clearSelectedFile('エラー: 空の .torrent ファイルは使用できません');
+      this.clearSelectedFile(this.tr('エラー: 空の .torrent ファイルは使用できません'));
       return;
     }
     if (file.size > MAX_TORRENT_FILE_BYTES) {
-      this.clearSelectedFile('エラー: .torrent ファイルは 10 MiB 以下にしてください');
+      this.clearSelectedFile(this.tr('エラー: .torrent ファイルは 10 MiB 以下にしてください'));
       return;
     }
     this._selectedFile = null;
     this.updateFileInfo();
-    this.setOutput(`${file.name} を読み込み中...`);
+    this.setOutput(this.tr('{0} を読み込み中...', [file.name]));
     try {
       const base64 = await this.readFileAsBase64(file);
       if (token !== this._fileReadToken || !this.isConnected) return;
-      if (!base64) throw new Error('ファイル内容が空です');
+      if (!base64) throw new Error(this.tr('ファイル内容が空です'));
       this._selectedFile = { name: file.name, size: file.size, base64 };
       this.updateFileInfo();
-      this.setOutput(`${file.name} を選択しました。torrent を追加を押してください。`);
+      this.setOutput(this.tr('{0} を選択しました。torrent を追加を押してください。', [file.name]));
     } catch (e) {
       if (token !== this._fileReadToken || !this.isConnected) return;
-      this.clearSelectedFile('エラー: .torrent ファイルの読み込みに失敗しました: ' + (e.message || String(e)));
+      this.clearSelectedFile(this.tr('エラー: .torrent ファイルの読み込みに失敗しました: {0}', [e.message || String(e)]));
     }
   }
 
@@ -726,11 +879,11 @@ class MopPluginTorrent extends HTMLElement {
 
   async addTorrent() {
     if (!this._context || !this._context.callRpc) {
-      this.setOutput('Error: PluginContext or callRpc not available');
+      this.setOutput(this.pick('エラー: PluginContext または callRpc が利用できません', 'Error: PluginContext or callRpc is not available'));
       return;
     }
     if (!this.canOperate()) {
-      this.setOutput('エラー: torrent の追加には operator 以上の権限が必要です');
+      this.setOutput(this.tr('エラー: torrent の追加には operator 以上の権限が必要です'));
       return;
     }
     if (this._adding) return;
@@ -743,11 +896,11 @@ class MopPluginTorrent extends HTMLElement {
 
     const sourceCount = (magnet ? 1 : 0) + (torrentUrl ? 1 : 0) + (hasFile ? 1 : 0);
     if (sourceCount === 0) {
-      this.setOutput('エラー: magnet リンクまたは .torrent URL を入力してください（.torrent ファイルも選択できます）');
+      this.setOutput(this.tr('エラー: magnet リンクまたは .torrent URL を入力してください（.torrent ファイルも選択できます）'));
       return;
     }
     if (sourceCount > 1) {
-      this.setOutput('エラー: magnet リンク、.torrent URL、.torrent ファイルはどちらか一方だけ入力してください');
+      this.setOutput(this.tr('エラー: magnet リンク、.torrent URL、.torrent ファイルはどちらか一方だけ入力してください'));
       return;
     }
 
@@ -755,7 +908,7 @@ class MopPluginTorrent extends HTMLElement {
     this._adding = true;
     if (button) button.disabled = true;
     try {
-      this.setOutput('torrent を追加中...');
+      this.setOutput(this.tr('torrent を追加中...'));
       let params;
       if (magnet) {
         params = { magnet };
@@ -766,16 +919,16 @@ class MopPluginTorrent extends HTMLElement {
       }
       const res = await this._context.callRpc('torrents.add', params);
       const addId = res && res.add_id ? res.add_id : '';
-      this.setOutput('torrent 追加リクエストを受け付けました' + (addId ? ` (add_id: ${addId})` : '') + '。\n処理状況は「追加キュー / エラー」に表示されます。');
+      this.setOutput(this.tr('torrent 追加リクエストを受け付けました{0}。\n処理状況は「追加キュー / エラー」に表示されます。', [addId ? ` (add_id: ${addId})` : '']));
       if (magnetInput) magnetInput.value = '';
       if (urlInput) urlInput.value = '';
       this.clearSelectedFile();
       if (this._context.showNotification) {
-        this._context.showNotification('success', 'torrent の追加をキューに受け付けました');
+        this._context.showNotification('success', this.tr('torrent の追加をキューに受け付けました'));
       }
       await this.refreshAll();
     } catch (e) {
-      this.setOutput('torrent 追加エラー:\n' + (e.message || String(e)));
+      this.setOutput(this.tr('torrent 追加エラー:\n') + (e.message || String(e)));
     } finally {
       this._adding = false;
       if (button) button.disabled = !this.canOperate();
@@ -787,12 +940,12 @@ class MopPluginTorrent extends HTMLElement {
     const torrent = this.findTorrent(key);
     if (!torrent) return;
     try {
-      this.setOutput(`${method} を実行中...`);
+      this.setOutput(this.tr('{0} を実行中...', [method]));
       await this._context.callRpc(method, { id: this.torrentIdValue(torrent) });
-      this.setOutput(`${method} を実行しました`);
+      this.setOutput(this.tr('{0} を実行しました', [method]));
       await this.refreshTorrents();
     } catch (e) {
-      this.setOutput(`${method} エラー:\n` + (e.message || String(e)));
+      this.setOutput(this.tr('{0} エラー:\n', [method]) + (e.message || String(e)));
     }
   }
 
@@ -823,15 +976,15 @@ class MopPluginTorrent extends HTMLElement {
     this.closeRemoveModal();
     if (!torrent) return;
     try {
-      this.setOutput('torrent を削除中...');
+      this.setOutput(this.tr('torrent を削除中...'));
       await this._context.callRpc('torrents.remove', {
         id: this.torrentIdValue(torrent),
         delete_files: deleteFiles,
       });
-      this.setOutput('torrent を削除しました');
+      this.setOutput(this.tr('torrent を削除しました'));
       await this.refreshTorrents();
     } catch (e) {
-      this.setOutput('torrent 削除エラー:\n' + (e.message || String(e)));
+      this.setOutput(this.tr('torrent 削除エラー:\n') + (e.message || String(e)));
     }
   }
 
@@ -847,23 +1000,25 @@ class MopPluginTorrent extends HTMLElement {
         const res = await this._context.callRpc('torrents.list', null);
         const list = res && Array.isArray(res.torrents) ? res.torrents : [];
         this._torrents = list;
+        this._torrentsLoaded = true;
         this.renderTorrents();
       } catch (e) {
         if (!this._torrents.length) {
           const container = this.shadowRoot?.getElementById('torrent-list');
           if (container) {
-            container.innerHTML = `<div class="empty" data-test="torrent-list-error">torrent 一覧の取得に失敗しました: ${this.escapeHtml(e.message || String(e))}</div>`;
+            container.innerHTML = `<div class="empty" data-test="torrent-list-error">${this.escapeHtml(this.tr('torrent 一覧の取得に失敗しました: {0}', [e.message || String(e)]))}</div>`;
           }
         }
       }
       try {
         const res = await this._context.callRpc('torrents.additions', null);
         this._additions = res && Array.isArray(res.items) ? res.items : [];
+        this._additionsLoaded = true;
         this.renderAdditions();
       } catch (e) {
         const container = this.shadowRoot?.getElementById('torrent-additions');
         if (container && !this._additions.length) {
-          container.innerHTML = `<div class="empty" data-test="torrent-additions-error">追加キューの取得に失敗しました: ${this.escapeHtml(e.message || String(e))}</div>`;
+          container.innerHTML = `<div class="empty" data-test="torrent-additions-error">${this.escapeHtml(this.tr('追加キューの取得に失敗しました: {0}', [e.message || String(e)]))}</div>`;
         }
       }
     } finally {
@@ -875,25 +1030,25 @@ class MopPluginTorrent extends HTMLElement {
     const container = this.shadowRoot?.getElementById('torrent-additions');
     if (!container) return;
     if (!this._additions.length) {
-      container.innerHTML = '<div class="empty" data-test="torrent-additions-empty">追加待ちはありません</div>';
+      container.innerHTML = `<div class="empty" data-test="torrent-additions-empty">${this.escapeHtml(this.tr('追加待ちはありません'))}</div>`;
       return;
     }
     container.innerHTML = this._additions
       .map((a) => {
         const status = String(a.status || 'pending').toLowerCase();
         const statusClass = /^[a-z0-9_-]+$/.test(status) ? status : 'pending';
-        const labels = { pending: '待機中', adding: '処理中', added: '追加済み', failed: '失敗' };
-        const sourceLabels = { magnet: 'magnet', torrent_url: '.torrent URL', torrent_file: '.torrent ファイル' };
+        const labels = { pending: this.tr('待機中'), adding: this.tr('処理中'), added: this.tr('追加済み'), failed: this.tr('失敗') };
+        const sourceLabels = { magnet: 'magnet', torrent_url: '.torrent URL', torrent_file: this.tr('.torrent ファイル') };
         const dismissable = status === 'failed' || status === 'added';
         const trackers = Array.isArray(a.trackers) && a.trackers.length
-          ? `<div class="addition-meta">トラッカー: ${a.trackers.map((t) => this.escapeHtml(t)).join(', ')}</div>`
+          ? `<div class="addition-meta">${this.escapeHtml(this.tr('トラッカー: {0}', [a.trackers.map((t) => this.escapeHtml(t)).join(', ')]))}</div>`
           : '';
         return `
           <div class="addition-row" data-test="torrent-addition-row" data-add-id="${this.escapeHtml(a.id)}">
             <div class="addition-top">
               <span class="addition-source">${this.escapeHtml(sourceLabels[a.source] || a.source || 'source')}${a.name ? ': ' + this.escapeHtml(a.name) : ''}</span>
               <span class="badge badge-${this.escapeHtml(statusClass)}" data-test="torrent-addition-status">${labels[status] || this.escapeHtml(status.toUpperCase())}</span>
-              ${dismissable ? `<button type="button" class="btn-secondary btn-xs" data-dismiss-add="${this.escapeHtml(a.id)}" data-test="btn-dismiss-addition">閉じる</button>` : ''}
+              ${dismissable ? `<button type="button" class="btn-secondary btn-xs" data-dismiss-add="${this.escapeHtml(a.id)}" data-test="btn-dismiss-addition">${this.escapeHtml(this.tr('閉じる'))}</button>` : ''}
             </div>
             ${a.info_hash ? `<div class="addition-meta">info hash: ${this.escapeHtml(a.info_hash)}</div>` : ''}
             ${a.error ? `<div class="addition-meta error" data-test="torrent-addition-error">${this.escapeHtml(a.error)}</div>` : ''}
@@ -909,7 +1064,7 @@ class MopPluginTorrent extends HTMLElement {
       await this._context.callRpc('torrents.dismiss', { id });
       await this.refreshAll();
     } catch (e) {
-      this.setOutput('追加キュー操作エラー:\n' + (e.message || String(e)));
+      this.setOutput(this.tr('追加キュー操作エラー:\n') + (e.message || String(e)));
     }
   }
 
@@ -918,14 +1073,14 @@ class MopPluginTorrent extends HTMLElement {
     const torrent = this.findTorrent(key);
     if (!torrent) return;
     try {
-      this.setOutput('診断情報を取得中...');
+      this.setOutput(this.tr('診断情報を取得中...'));
       const res = await this._context.callRpc('torrents.diagnostics', { id: this.torrentIdValue(torrent) });
       this.setOutput(JSON.stringify(res, null, 2));
       if (this._context.showNotification) {
-        this._context.showNotification('info', '診断情報を実行結果欄に表示しました');
+        this._context.showNotification('info', this.tr('診断情報を実行結果欄に表示しました'));
       }
     } catch (e) {
-      this.setOutput('診断エラー:\n' + (e.message || String(e)));
+      this.setOutput(this.tr('診断エラー:\n') + (e.message || String(e)));
     }
   }
 
@@ -933,7 +1088,7 @@ class MopPluginTorrent extends HTMLElement {
     const container = this.shadowRoot?.getElementById('torrent-list');
     if (!container) return;
     if (!this._torrents.length) {
-      container.innerHTML = '<div class="empty" data-test="torrent-list-empty">torrent はまだありません</div>';
+      container.innerHTML = `<div class="empty" data-test="torrent-list-empty">${this.escapeHtml(this.tr('torrent はまだありません'))}</div>`;
       return;
     }
     const operable = this.canOperate();
@@ -952,13 +1107,13 @@ class MopPluginTorrent extends HTMLElement {
         const peers = typeof t.peers === 'number' ? t.peers : 0;
         let actionButtons = '';
         if (operable) {
-          actionButtons += `<button type="button" class="btn-secondary btn-xs" data-action="diagnose" data-torrent-key="${escapedKey}" data-test="torrent-diagnostics-btn">診断</button>`;
+          actionButtons += `<button type="button" class="btn-secondary btn-xs" data-action="diagnose" data-torrent-key="${escapedKey}" data-test="torrent-diagnostics-btn">${this.escapeHtml(this.tr('診断'))}</button>`;
           if (state === 'paused') {
-            actionButtons += `<button type="button" class="btn-secondary btn-xs" data-action="resume" data-torrent-key="${escapedKey}" data-test="torrent-resume-btn">再開</button>`;
+            actionButtons += `<button type="button" class="btn-secondary btn-xs" data-action="resume" data-torrent-key="${escapedKey}" data-test="torrent-resume-btn">${this.escapeHtml(this.tr('再開'))}</button>`;
           } else if (state === 'running' || state === 'initializing') {
-            actionButtons += `<button type="button" class="btn-secondary btn-xs" data-action="pause" data-torrent-key="${escapedKey}" data-test="torrent-pause-btn">一時停止</button>`;
+            actionButtons += `<button type="button" class="btn-secondary btn-xs" data-action="pause" data-torrent-key="${escapedKey}" data-test="torrent-pause-btn">${this.escapeHtml(this.tr('一時停止'))}</button>`;
           }
-          actionButtons += `<button type="button" class="btn-danger btn-xs" data-action="remove" data-torrent-key="${escapedKey}" data-test="torrent-remove-btn">削除</button>`;
+          actionButtons += `<button type="button" class="btn-danger btn-xs" data-action="remove" data-torrent-key="${escapedKey}" data-test="torrent-remove-btn">${this.escapeHtml(this.tr('削除'))}</button>`;
         }
         return `
           <div class="torrent-row" data-test="torrent-row" data-torrent-key="${escapedKey}">
@@ -971,8 +1126,8 @@ class MopPluginTorrent extends HTMLElement {
             </div>
             <div class="progress-bar"><div class="progress-fill" style="width: ${pct}%"></div></div>
             <div class="torrent-meta strong" data-test="torrent-progress">${pct}% (${this.escapeHtml(downloaded)} / ${this.escapeHtml(total)})</div>
-            <div class="torrent-meta">下り ${this.escapeHtml(downRate)} / 上り ${this.escapeHtml(upRate)} / ピア: ${this.escapeHtml(peers)}</div>
-            ${t.output_folder ? `<div class="torrent-meta">保存先: ${this.escapeHtml(t.output_folder)}</div>` : ''}
+            <div class="torrent-meta">${this.escapeHtml(this.tr('下り {0} / 上り {1} / ピア: {2}', [downRate, upRate, peers]))}</div>
+            ${t.output_folder ? `<div class="torrent-meta">${this.escapeHtml(this.tr('保存先: {0}', [t.output_folder]))}</div>` : ''}
             ${t.error ? `<div class="torrent-meta error" data-test="torrent-error">${this.escapeHtml(t.error)}</div>` : ''}
             <div class="torrent-meta">ID: ${escapedKey} / ${this.escapeHtml(t.info_hash || '')}</div>
           </div>
