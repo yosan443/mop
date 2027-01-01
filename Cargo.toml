@@ -7,6 +7,7 @@ members = [
     "crates/mop-watch",
     "crates/mop-jobs",
     "crates/mop-plugin",
+    "crates/mop-plugin-helper",
     "crates/mop-plugin-sdk",
     "crates/mop-http",
     "crates/mop-cli",
@@ -19,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.2.2"
+version = "1.2.3"
 edition = "2021"
 authors = ["mop contributors"]
 license = "MIT OR Apache-2.0"
@@ -33,6 +34,7 @@ mop-auth = { path = "crates/mop-auth" }
 mop-watch = { path = "crates/mop-watch" }
 mop-jobs = { path = "crates/mop-jobs" }
 mop-plugin = { path = "crates/mop-plugin" }
+mop-plugin-helper = { path = "crates/mop-plugin-helper" }
 mop-plugin-sdk = { path = "crates/mop-plugin-sdk" }
 mop-plugin-common = { path = "plugins/common" }
 mop-http = { path = "crates/mop-http" }

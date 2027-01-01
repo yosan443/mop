@@ -1,7 +1,7 @@
 [Unit]
 Description=mop (master-of-process) Daemon
-After=network.target systemd-journald.service docker.service
-Wants=systemd-journald.service
+After=network.target systemd-journald.service docker.service mop-plugin-helper.service
+Wants=systemd-journald.service mop-plugin-helper.service
 
 [Service]
 Type=simple

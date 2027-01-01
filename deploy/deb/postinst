@@ -84,9 +84,11 @@ EOF
             chmod 0644 /etc/polkit-1/rules.d/50-mop.rules 2>/dev/null || true
         fi
 
-        # 6. Reload systemd and enable service
+        # 6. Reload systemd and enable services
         if [ -d /run/systemd/system ]; then
             systemctl --system daemon-reload >/dev/null || true
+            systemctl enable mop-plugin-helper.service >/dev/null || true
+            systemctl restart mop-plugin-helper.service >/dev/null 2>&1 || true
             systemctl enable mop.service >/dev/null || true
         fi
     ;;

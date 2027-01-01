@@ -4,6 +4,9 @@ use chrono::Utc;
 use mop_core::error::AppError;
 use mop_core::models::plugin::{PluginRecord, PluginState};
 use mop_core::models::AuditResult;
+use mop_core::plugin_helper::{
+    PluginStartRequest, PluginStartResponse, PLUGIN_HELPER_SOCKET, PLUGIN_HELPER_SOCKET_ENV,
+};
 use mop_db::repos::{PluginPermissionsRepo, PluginRepo, PluginSettingsRepo};
 use mop_jobs::{AuditLogger, AuditParams, JobService};
 use mop_plugin_sdk::*;
@@ -11,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, RwLock};
 use tracing::{error, info, warn};
@@ -863,16 +866,12 @@ impl PluginSupervisor {
         read_write_paths.dedup();
 
         if self.use_systemd_transient {
-            // Attempt systemd StartTransientUnit via D-Bus (zbus)
+            // The unprivileged daemon cannot call StartTransientUnit under
+            // strict polkit on systemd 255 (the unit name is not passed as
+            // authorization detail). A root helper validates the packaged
+            // plugin and starts the fixed transient unit instead.
             let (unit_name, pid) = self
-                .start_transient_unit(
-                    plugin_id,
-                    &exec_path,
-                    &plugin_base_dir,
-                    &plugin_socket,
-                    &host_socket,
-                    &read_write_paths,
-                )
+                .start_transient_unit_via_helper(plugin_id, &manifest.version, &read_write_paths)
                 .await?;
 
             info!(
@@ -1043,291 +1042,105 @@ impl PluginSupervisor {
         Ok(())
     }
 
-    async fn clear_stale_transient_unit(conn: &zbus::Connection, unit_name: &str) {
-        let loaded: Result<zbus::zvariant::OwnedObjectPath, _> = conn
-            .call_method(
-                Some("org.freedesktop.systemd1"),
-                "/org/freedesktop/systemd1",
-                Some("org.freedesktop.systemd1.Manager"),
-                "GetUnit",
-                &(unit_name,),
-            )
-            .await
-            .and_then(|r| r.body().deserialize());
-        if loaded.is_err() {
-            return;
-        }
-
-        let _: Result<zbus::zvariant::OwnedObjectPath, _> = conn
-            .call_method(
-                Some("org.freedesktop.systemd1"),
-                "/org/freedesktop/systemd1",
-                Some("org.freedesktop.systemd1.Manager"),
-                "StopUnit",
-                &(unit_name, "replace"),
-            )
-            .await
-            .and_then(|r| r.body().deserialize());
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::time::Instant::now() < deadline {
-            let _: Result<(), _> = conn
-                .call_method(
-                    Some("org.freedesktop.systemd1"),
-                    "/org/freedesktop/systemd1",
-                    Some("org.freedesktop.systemd1.Manager"),
-                    "ResetFailedUnit",
-                    &(unit_name,),
-                )
-                .await
-                .map(|_| ());
-            let still_loaded: Result<zbus::zvariant::OwnedObjectPath, _> = conn
-                .call_method(
-                    Some("org.freedesktop.systemd1"),
-                    "/org/freedesktop/systemd1",
-                    Some("org.freedesktop.systemd1.Manager"),
-                    "GetUnit",
-                    &(unit_name,),
-                )
-                .await
-                .and_then(|r| r.body().deserialize());
-            if still_loaded.is_err() {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        warn!("Timed out waiting for stale transient unit '{unit_name}' to unload");
-    }
-
-    /// Start a transient systemd service unit via D-Bus (zbus)
-    #[allow(clippy::too_many_arguments)]
-    async fn start_transient_unit(
+    /// Ask the root plugin helper to start the fixed transient unit for a
+    /// packaged plugin. The helper derives ExecStart, User and all systemd
+    /// properties from root-owned files; only identity and writable paths are
+    /// sent from the daemon.
+    async fn start_transient_unit_via_helper(
         &self,
         plugin_id: &str,
-        exec_path: &std::path::Path,
-        plugin_base_dir: &std::path::Path,
-        plugin_socket: &std::path::Path,
-        host_socket: &std::path::Path,
+        version: &str,
         read_write_paths: &[String],
     ) -> Result<(String, u32), AppError> {
-        let unit_name = format!("mop-plugin-{plugin_id}.service");
-        let conn = zbus::Connection::system()
-            .await
-            .map_err(|e| AppError::Internal(format!("Failed to connect to system D-Bus: {e}")))?;
+        let socket_path = std::env::var(PLUGIN_HELPER_SOCKET_ENV)
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(PLUGIN_HELPER_SOCKET));
+        let request = PluginStartRequest {
+            plugin_id: plugin_id.to_string(),
+            version: version.to_string(),
+            read_write_paths: read_write_paths.to_vec(),
+        };
+        let expected_unit = format!("mop-plugin-{plugin_id}.service");
 
-        // A daemon restart can leave a previous transient unit loaded (for
-        // example in the failed state). Remove it so StartTransientUnit does
-        // not reject the new instance with UnitExists.
-        Self::clear_stale_transient_unit(&conn, &unit_name).await;
-
-        let exec_str = exec_path.to_string_lossy().to_string();
-        let working_dir_str = plugin_base_dir.to_string_lossy().to_string();
-        let socket_env = format!("MOP_PLUGIN_SOCKET={}", plugin_socket.display());
-        let host_env = format!("MOP_HOST_SOCKET={}", host_socket.display());
-        let id_env = format!("MOP_PLUGIN_ID={plugin_id}");
-        let api_env = "MOP_API_VERSION=1".to_string();
-
-        // DynamicUser=yes implies ProtectSystem=strict, so the plugin can only
-        // write below the paths listed in ReadWritePaths=. Paths that do not
-        // exist (yet) are prefixed with '-' so systemd ignores them instead of
-        // refusing to start the unit. The socket directory (/run/mop/plugins)
-        // must be writable as well: /run is read-only under ProtectSystem=strict.
-        let socket_dir = plugin_socket
-            .parent()
-            .map(|p| p.to_string_lossy().to_string());
-        let rw_paths: Vec<String> = read_write_paths
-            .iter()
-            .map(|p| {
-                if std::path::Path::new(p).exists() {
-                    p.clone()
-                } else {
-                    format!("-{p}")
-                }
-            })
-            .chain(socket_dir.into_iter().map(|dir| {
-                if std::path::Path::new(&dir).exists() {
-                    dir
-                } else {
-                    format!("-{dir}")
-                }
-            }))
-            .collect();
-        let rw_path_refs: Vec<&str> = rw_paths.iter().map(String::as_str).collect();
-
-        let desc = format!("mop plugin {plugin_id}");
-        let sanitized_id = plugin_id
-            .strip_prefix("mop.")
-            .unwrap_or(plugin_id)
-            .replace('.', "-");
-        let user_name = format!("mop-plugin-{sanitized_id}");
-
-        let mut properties: Vec<(&str, zbus::zvariant::Value)> = vec![
-            ("Description", desc.as_str().into()),
-            ("Type", "simple".into()),
-            ("WorkingDirectory", working_dir_str.as_str().into()),
-            (
-                "Environment",
-                vec![
-                    socket_env.as_str(),
-                    host_env.as_str(),
-                    id_env.as_str(),
-                    api_env.as_str(),
-                ]
-                .into(),
-            ),
-            (
-                "ExecStart",
-                vec![(
-                    exec_str.as_str(),
-                    vec![exec_str.as_str()],
-                    false, // don't ignore failure
-                )]
-                .into(),
-            ),
-            ("DynamicUser", true.into()),
-            ("User", user_name.as_str().into()),
-            ("Restart", "no".into()),
-        ];
-
-        if !rw_path_refs.is_empty() {
-            properties.push(("ReadWritePaths", rw_path_refs.clone().into()));
-        }
-
-        // Attach mop-ipc supplementary group if present in system
-        if crate::ipc::get_group_gid(crate::ipc::MOP_IPC_GROUP).is_some() {
-            properties.push((
-                "SupplementaryGroups",
-                vec![crate::ipc::MOP_IPC_GROUP].into(),
-            ));
-        }
-
-        let job: zbus::zvariant::OwnedObjectPath = conn
-            .call_method(
-                Some("org.freedesktop.systemd1"),
-                "/org/freedesktop/systemd1",
-                Some("org.freedesktop.systemd1.Manager"),
-                "StartTransientUnit",
-                &(
-                    &unit_name,
-                    "replace",
-                    properties,
-                    Vec::<(&str, Vec<(&str, zbus::zvariant::Value)>)>::new(),
-                ),
-            )
-            .await
-            .map_err(|e| AppError::Internal(format!("D-Bus StartTransientUnit call failed: {e}")))?
-            .body()
-            .deserialize()
-            .map_err(|e| AppError::Internal(format!("Failed to deserialize job path: {e}")))?;
-
-        info!(
-            "Started transient unit '{}' with job path '{}'",
-            unit_name,
-            job.as_str()
-        );
-
-        // Poll GetUnit / ActiveState / MainPID
-        let mut main_pid = None;
-        let start = std::time::Instant::now();
-        let timeout = std::time::Duration::from_secs(20);
-        let mut poll_interval = tokio::time::interval(std::time::Duration::from_millis(50));
-
-        while start.elapsed() < timeout {
-            poll_interval.tick().await;
-
-            let unit_path_res: Result<zbus::zvariant::OwnedObjectPath, _> = conn
-                .call_method(
-                    Some("org.freedesktop.systemd1"),
-                    "/org/freedesktop/systemd1",
-                    Some("org.freedesktop.systemd1.Manager"),
-                    "GetUnit",
-                    &(&unit_name,),
-                )
+        let exchange = async {
+            let mut stream = tokio::net::UnixStream::connect(&socket_path)
                 .await
-                .and_then(|r| r.body().deserialize());
+                .map_err(|e| {
+                    AppError::Internal(format!(
+                        "Failed to connect to plugin helper {}: {e}",
+                        socket_path.display()
+                    ))
+                })?;
+            let mut payload = serde_json::to_vec(&request)
+                .map_err(|e| AppError::Internal(format!("Failed to encode helper request: {e}")))?;
+            payload.push(b'\n');
+            stream.write_all(&payload).await.map_err(|e| {
+                AppError::Internal(format!("Failed to send plugin helper request: {e}"))
+            })?;
 
-            let Ok(unit_path) = unit_path_res else {
-                continue;
-            };
-
-            // Check ActiveState
-            if let Ok(reply) = conn
-                .call_method(
-                    Some("org.freedesktop.systemd1"),
-                    unit_path.as_ref(),
-                    Some("org.freedesktop.DBus.Properties"),
-                    "Get",
-                    &("org.freedesktop.systemd1.Unit", "ActiveState"),
-                )
-                .await
-            {
-                if let Ok(val) = reply.body().deserialize::<zbus::zvariant::OwnedValue>() {
-                    if String::try_from(val).is_ok_and(|state| state == "failed") {
-                        let _: Result<zbus::zvariant::OwnedObjectPath, _> = conn
-                            .call_method(
-                                Some("org.freedesktop.systemd1"),
-                                "/org/freedesktop/systemd1",
-                                Some("org.freedesktop.systemd1.Manager"),
-                                "StopUnit",
-                                &(unit_name.as_str(), "replace"),
-                            )
-                            .await
-                            .and_then(|r| r.body().deserialize());
-
-                        return Err(AppError::Plugin(format!(
-                            "Transient unit '{unit_name}' entered failed state"
-                        )));
-                    }
+            const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 2048];
+            loop {
+                let n = stream.read(&mut chunk).await.map_err(|e| {
+                    AppError::Internal(format!("Failed to read plugin helper response: {e}"))
+                })?;
+                if n == 0 {
+                    break;
                 }
+                if let Some(pos) = chunk[..n].iter().position(|b| *b == b'\n') {
+                    buf.extend_from_slice(&chunk[..pos]);
+                    break;
+                }
+                if buf.len() + n > MAX_RESPONSE_BYTES {
+                    return Err(AppError::Internal(
+                        "Plugin helper response exceeds maximum size".to_string(),
+                    ));
+                }
+                buf.extend_from_slice(&chunk[..n]);
             }
-
-            // Check MainPID
-            if let Ok(reply) = conn
-                .call_method(
-                    Some("org.freedesktop.systemd1"),
-                    unit_path.as_ref(),
-                    Some("org.freedesktop.DBus.Properties"),
-                    "Get",
-                    &("org.freedesktop.systemd1.Service", "MainPID"),
-                )
-                .await
-            {
-                if let Ok(val) = reply.body().deserialize::<zbus::zvariant::OwnedValue>() {
-                    if let Ok(pid) = u32::try_from(val) {
-                        if pid > 0 {
-                            info!("Retrieved MainPID {pid} for transient unit '{unit_name}'");
-                            main_pid = Some(pid);
-                            break;
-                        }
-                    }
-                }
+            if buf.is_empty() {
+                return Err(AppError::Internal(
+                    "Plugin helper closed the connection without a response".to_string(),
+                ));
             }
-        }
-
-        let pid = match main_pid {
-            Some(pid) => pid,
-            None => {
-                warn!(
-                    "Timed out waiting for MainPID of transient unit '{unit_name}', stopping unit"
-                );
-                let _: Result<zbus::zvariant::OwnedObjectPath, _> = conn
-                    .call_method(
-                        Some("org.freedesktop.systemd1"),
-                        "/org/freedesktop/systemd1",
-                        Some("org.freedesktop.systemd1.Manager"),
-                        "StopUnit",
-                        &(unit_name.as_str(), "replace"),
-                    )
-                    .await
-                    .and_then(|r| r.body().deserialize());
-
+            let response: PluginStartResponse = serde_json::from_slice(&buf).map_err(|e| {
+                AppError::Internal(format!("Failed to decode plugin helper response: {e}"))
+            })?;
+            if !response.ok {
                 return Err(AppError::Plugin(format!(
-                    "Timed out waiting for MainPID of transient unit '{unit_name}'"
+                    "Plugin helper failed to start '{plugin_id}': {}",
+                    response
+                        .error
+                        .unwrap_or_else(|| "unknown helper error".to_string())
                 )));
             }
+            let unit_name = response.unit_name.ok_or_else(|| {
+                AppError::Internal("Plugin helper response is missing unit_name".to_string())
+            })?;
+            let pid = response.pid.ok_or_else(|| {
+                AppError::Internal("Plugin helper response is missing pid".to_string())
+            })?;
+            if unit_name != expected_unit {
+                return Err(AppError::Internal(format!(
+                    "Plugin helper returned unexpected unit '{unit_name}'"
+                )));
+            }
+            if pid == 0 {
+                return Err(AppError::Internal(
+                    "Plugin helper returned an invalid MainPID".to_string(),
+                ));
+            }
+            Ok((unit_name, pid))
         };
 
-        Ok((unit_name, pid))
+        tokio::time::timeout(Duration::from_secs(30), exchange)
+            .await
+            .map_err(|_| {
+                AppError::Internal(format!(
+                    "Timed out waiting for plugin helper to start '{plugin_id}'"
+                ))
+            })?
     }
 
     /// Stop a running plugin process or systemd transient unit

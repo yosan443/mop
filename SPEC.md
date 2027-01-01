@@ -83,6 +83,7 @@ mop/
 │   ├── mop-watch/             # systemd / docker / compose コレクタ (trait + 実装 + fake)
 │   ├── mop-jobs/              # ジョブキュー、監査ログ
 │   ├── mop-plugin/            # manifest パース、supervisor、JSON-RPC クライアント
+│   ├── mop-plugin-helper/     # root 特権プラグインヘルパー (固定 transient unit 起動)
 │   ├── mop-plugin-sdk/        # プラグイン作者向け SDK (first-party も使用)
 │   ├── mop-http/              # axum サーバー、REST / SSE、SPA 配信
 │   └── mop-cli/               # バイナリ mop: serve / doctor / backup / restore / plugin
@@ -93,6 +94,7 @@ mop/
 ├── deploy/
 │   ├── deb/                   # パッケージング
 │   ├── mop.service
+│   ├── mop-plugin-helper.service
 │   ├── 50-mop.rules           # polkit ルール雛形
 │   └── nginx.conf.example
 ├── .github/workflows/ci.yml
@@ -108,6 +110,7 @@ mop/
 | パス | 用途 |
 |---|---|
 | `/usr/bin/mop` | ホストバイナリ |
+| `/usr/libexec/mop/mop-plugin-helper` | 特権プラグインヘルパーバイナリ (root 実行) |
 | `/etc/mop/config.toml` | 設定ファイル |
 | `/var/lib/mop/mop.db` | SQLite DB (WAL) |
 | `/var/lib/mop/plugins/<id>/<version>/` | プラグイン配置 |
@@ -115,10 +118,12 @@ mop/
 | `/run/mop/mop.sock` | 管理ソケット (将来用) |
 | `/run/mop/host.sock` | プラグインからのイベント受信ソケット |
 | `/run/mop/plugins/<id>.sock` | プラグイン RPC ソケット (0660, mop 所有) |
+| `/run/mop-helper/plugin.sock` | 特権プラグインヘルパーソケット (0660 root:mop、接続元 UID を mop に限定) |
 
 - systemd `StateDirectory=mop`, `RuntimeDirectory=mop` でディレクトリを作成する。
 - ユニットの hardening: `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`。
 - `SupplementaryGroups=systemd-journal` (journal 読取用)。Docker 使用時は rootless socket 優先、不可なら `docker` グループ。
+- `mop.service` は非 root (User/Group=mop) で動作し、`--systemd-transient` 時にプラグイン起動を `mop-plugin-helper.service` へ JSON で要求する。ヘルパーは root で動作する唯一の専用コンポーネントであり、`/var/lib/mop/plugins/<id>/<version>/` の root 所有 manifest と実行ファイルを検証したうえで、固定生成した transient unit のみを起動する。ヘルパーは `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp=true`, `PrivateDevices=true`, 最小 capability で動作する。
 
 ---
 
@@ -341,6 +346,7 @@ CREATE TABLE app_settings (
 - allowlist 追加用の候補確認として、admin 限定の `GET /api/v1/config/candidates/systemd` が D-Bus `ListUnits` からユニット名・状態・説明のメタデータを返す。候補取得はリソースの表示・操作・ログ閲覧を許可せず、設定の下書き保存と適用まで管理対象にしない
 - `/settings` は候補一覧の取得・検索・選択・解除を提供する。選択したユニットは下書き保存と適用後にのみリソース概要・詳細に表示する。操作ボタンは管理対象・権限 (`allow_actions` とユーザーロール)・現在の状態に応じて有効化し、サーバー側でも認可する
 - 選択済みユニットの `start` / `stop` / `restart` は D-Bus (`org.freedesktop.systemd1.Manager`) 経由で実行する。`polkit` の許可対象は適用後の allowlist から root が `mop polkit-rules` で生成する。Web 設定アプリは root 権限へ自動昇格せず、設定適用後に実行が必要な root コマンドをコピー可能な形で表示する
+- polkit ルールは `manage-units` を allowlist のユニットと `mop-plugin-*` プレフィックスのみに許可し、`manage-unit-files` や unit 名なしのフォールバックを許可しない。systemd 255 の `StartTransientUnit` は polkit にユニット名詳細を渡さないため、mop デーモンから直接 `StartTransientUnit` を呼ばず、§5 の特権プラグインヘルパーに委譲する。`StopUnit` / `GetUnit` 等の既存プラグインユニット操作は mop 側で継続し、polkit の `mop-plugin-*` ルールで認可する
 
 ### 9.2 Docker コンテナ
 
@@ -704,8 +710,10 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
 - 対象: Ubuntu 24.04 LTS / Debian 12 以降、`x86_64` / `aarch64`
 - 配布: `.deb` を正式。tar.gz は開発用
 - パッケージ: `mop` (コア)、`mop-plugin-manga` / `mop-plugin-video` / `mop-plugin-download` / `mop-plugin-torrent` (任意)
-- postinst: ユーザー `mop` 作成、ディレクトリ作成、polkit ルール生成、`mop.service` 有効化。`/etc/mop/config.toml` を新規作成する場合、systemd / Docker の allowlist は空で初期化し、特定のサービス名・コンテナ名を設定しない
+- postinst: ユーザー `mop` 作成、ディレクトリ作成、polkit ルール生成、`mop-plugin-helper.service` の有効化・起動、`mop.service` 有効化。`/etc/mop/config.toml` を新規作成する場合、systemd / Docker の allowlist は空で初期化し、特定のサービス名・コンテナ名を設定しない
+- `mop` パッケージは `/usr/libexec/mop/mop-plugin-helper` と `mop-plugin-helper.service` を含める。ヘルパーは root で動作し、`/run/mop-helper/plugin.sock` (`0660 root:mop`) を公開する
 - パッケージには mop 自身の transient プラグインユニット用 polkit ルール (`49-mop.rules`) を含めるが、任意の systemd サービスを許可するルールは含めない。管理者が選択した allowlist に基づき root で `mop --config /etc/mop/config.toml polkit-rules --output /etc/polkit-1/rules.d/50-mop.rules` を実行して許可対象を生成する。Web 画面はこの root コマンドを表示・コピーできるが自動実行しない
+- 同梱・生成の polkit ルールは `manage-units` の allowlist ユニットと `mop-plugin-*` のみを許可し、`manage-unit-files` や unit 名なしのフォールバックを許可しない
 - nginx 設定例を `deploy/nginx.conf.example` に任意の HTTPS リバースプロキシ資料として同梱 (SSE 用に `proxy_buffering off` と `Upgrade` ヘッダが必須)。mop 本体は nginx / Caddy 等の設定表示・管理を行わない
 
 ---
@@ -729,6 +737,15 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
 11. プラグインが扱う既存外部ディレクトリは、自動作成せず、symlink を含まず、
     保護されたシステムディレクトリ・管理外ルートでないことをサーバー側で検証する。
     解決不能なら拒否し、権限を緩和する方向に倒さない
+12. 特権プラグインヘルパーは root で動作する唯一の専用コンポーネントとし、
+    `/run/mop-helper/plugin.sock` は `0660 root:mop`、接続元 UID は `mop` のみ許可する。
+    受け付ける要求は `plugin_id` / `version` / `read_write_paths` に限定し、
+    ExecStart・User・systemd プロパティ・任意コマンドをクライアントから受け取らない。
+    ユニット名・専用ユーザー・実行ファイル・作業ディレクトリ・環境変数は
+    root 所有のプラグインツリーと manifest からヘルパー自身が導出し、
+    実行ファイルと manifest が root 所有で group/other 書き込み不可、
+    書き込み許可パスが plugin 専用ユーザー権限で POSIX ACL を含め書き込み可能な
+    既存ディレクトリであることを検証する。`/` や権限のないパスは拒否する。
 
 ---
 

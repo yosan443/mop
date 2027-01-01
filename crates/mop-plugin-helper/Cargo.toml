@@ -1,0 +1,25 @@
+[package]
+name = "mop-plugin-helper"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mop-plugin-helper"
+path = "src/main.rs"
+
+[dependencies]
+mop-core = { workspace = true }
+mop-plugin-sdk = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+zbus = { workspace = true }
+nix = { version = "0.30", features = ["fs", "user"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

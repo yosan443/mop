@@ -31,6 +31,7 @@ if [ "${SKIP_BUILD:-false}" != "true" ]; then
     cd "${ROOT_DIR}"
     cargo build --release \
         -p mop-cli \
+        -p mop-plugin-helper \
         -p mop-plugin-manga \
         -p mop-plugin-video \
         -p mop-plugin-download \
@@ -53,6 +54,7 @@ MOP_STAGE="${STAGE_BASE}/stage-mop"
 rm -rf "${MOP_STAGE}"
 mkdir -p \
     "${MOP_STAGE}/usr/bin" \
+    "${MOP_STAGE}/usr/libexec/mop" \
     "${MOP_STAGE}/lib/systemd/system" \
     "${MOP_STAGE}/usr/share/polkit-1/rules.d" \
     "${MOP_STAGE}/etc/mop" \
@@ -66,6 +68,11 @@ chmod 0755 "${MOP_STAGE}/usr/bin/mop"
 
 cp "${ROOT_DIR}/deploy/mop.service" "${MOP_STAGE}/lib/systemd/system/mop.service"
 chmod 0644 "${MOP_STAGE}/lib/systemd/system/mop.service"
+
+cp "${RELEASE_BIN}/mop-plugin-helper" "${MOP_STAGE}/usr/libexec/mop/mop-plugin-helper"
+chmod 0755 "${MOP_STAGE}/usr/libexec/mop/mop-plugin-helper"
+cp "${ROOT_DIR}/deploy/mop-plugin-helper.service" "${MOP_STAGE}/lib/systemd/system/mop-plugin-helper.service"
+chmod 0644 "${MOP_STAGE}/lib/systemd/system/mop-plugin-helper.service"
 
 cp "${ROOT_DIR}/deploy/50-mop.rules" "${MOP_STAGE}/usr/share/polkit-1/rules.d/49-mop.rules"
 chmod 0644 "${MOP_STAGE}/usr/share/polkit-1/rules.d/49-mop.rules"
@@ -188,6 +195,8 @@ case "$1" in
         # Reload systemd
         if [ -d /run/systemd/system ]; then
             systemctl --system daemon-reload >/dev/null || true
+            systemctl enable mop-plugin-helper.service >/dev/null || true
+            systemctl restart mop-plugin-helper.service >/dev/null 2>&1 || true
             systemctl enable mop.service >/dev/null || true
         fi
     ;;
@@ -207,6 +216,8 @@ case "$1" in
         if [ -d /run/systemd/system ]; then
             systemctl stop mop.service >/dev/null 2>&1 || true
             systemctl disable mop.service >/dev/null 2>&1 || true
+            systemctl stop mop-plugin-helper.service >/dev/null 2>&1 || true
+            systemctl disable mop-plugin-helper.service >/dev/null 2>&1 || true
         fi
     ;;
 esac

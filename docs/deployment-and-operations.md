@@ -16,6 +16,7 @@
 - mop デーモンは **root で動作しません**。専用システムユーザー `mop` (グループ `mop`) で実行されます。
 - `systemctl` や `docker` CLI のサブプロセス実行は行わず、D-Bus (`zbus`) および Docker Engine API (`bollard`) 経由でのみ制御します。
 - 各プラグインは別プロセス・別システムユーザー (`mop-plugin-manga`, `mop-plugin-video`, `mop-plugin-download`, `mop-plugin-torrent` 等) として起動され、共有グループ `mop-ipc` (パーミッション `2770`) を介して Unix socket 通信を行います。本番の `mop.service` は `--systemd-transient` 付きで起動し、各プラグインを transient unit `mop-plugin-<id>.service` (`DynamicUser=yes`、書き込みは許可されたデータディレクトリのみ) として実行します。
+- 非 root の `mop` デーモンは systemd 255 の `StartTransientUnit` に必要な polkit 詳細を得られないため、プラグイン起動は root の専用ヘルパー `mop-plugin-helper.service` (`/usr/libexec/mop/mop-plugin-helper`) に委譲します。ヘルパーは `/run/mop-helper/plugin.sock` (`0660 root:mop`) で `mop` UID からの要求のみを受け付け、root 所有のプラグイン配置と manifest を検証して固定生成した unit のみ起動します。ExecStart や User などの systemd プロパティをクライアントから受け取りません。polkit ルールは allowlist ユニットと `mop-plugin-*` のみ許可する厳格なままです。
 
 ---
 
@@ -71,7 +72,7 @@ sudo apt-get install -f
    - `/var/lib/mop/torrents/{output,state}` (`mop-plugin-torrent:mop-ipc`) — torrent パッケージ postinst
 5. 初回設定ファイル `/etc/mop/config.toml` の生成
 6. polkit 認可ルール `/etc/polkit-1/rules.d/50-mop.rules` の生成
-7. systemd サービス `mop.service` の登録と自動起動有効化
+7. systemd サービス `mop-plugin-helper.service` の登録・起動と `mop.service` の自動起動有効化
 
 ### B. スタンドアロン tarball による手動インストール
 
@@ -328,10 +329,10 @@ journalctl -u mop.service -p err -n 50
    systemctl status mop-plugin-manga.service
    journalctl -u mop-plugin-manga.service -n 50
    ```
-   起動に失敗する場合は `mop-plugin-*.service` の transient unit 作成が polkit で許可されているか (`/etc/polkit-1/rules.d/50-mop.rules` に `mop-plugin-` プレフィックス許可があるか) を確認します。
+   起動に失敗する場合は特権ヘルパー `mop-plugin-helper.service` が active か (`systemctl status mop-plugin-helper.service`、`journalctl -u mop-plugin-helper.service`)、`/run/mop-helper/plugin.sock` が `0660 root:mop` か、`/etc/polkit-1/rules.d/50-mop.rules` に `mop-plugin-` プレフィックス許可があり `manage-unit-files` や unit 名なしフォールバックが含まれていないかを確認します。
 
 ### プラグインがデータディレクトリに書き込めない場合
-`--systemd-transient` で起動したプラグインは `DynamicUser=yes` (により `ProtectSystem=strict`) で動作し、書き込めるのは manifest の `filesystem_write` と、設定の `*_dir` / `*_dirs` キー (絶対パスのみ) に対応するディレクトリだけです。カスタムパスを設定した場合は Apply / 再起動後に transient unit が再作成され、新しいパスが `ReadWritePaths` に反映されます。ディレクトリの Unix 所有者・パーミッション (専用プラグインユーザー所有 `0750`) も併せて確認してください。パスに空白・引用符・バックスラッシュ・制御文字を含む設定値は、systemd のリスト解釈で別パスに分割されないよう `ReadWritePaths` に渡さない実装です。そのようなディレクトリを設定した場合は transient unit では書き込めません。
+`--systemd-transient` で起動したプラグインは `DynamicUser=yes` (により `ProtectSystem=strict`) で動作し、書き込めるのは manifest の `filesystem_write` と、設定の `*_dir` / `*_dirs` キー (絶対パスのみ) に対応するディレクトリだけです。特権ヘルパーは各パスを canonical 化し、プラグイン専用ユーザーの権限 (POSIX ACL と補助グループを含む) で書き込み可能な既存ディレクトリのみを `ReadWritePaths` に含めます。存在しないパスは追加せず、`/` や権限のないパスが含まれる要求は拒否します。カスタムパスを設定した場合は Apply / 再起動後に transient unit が再作成され、新しいパスが `ReadWritePaths` に反映されます。ディレクトリの Unix 所有者・パーミッション (専用プラグインユーザー所有 `0750`、または POSIX ACL で専用ユーザーに `rwx`) も併せて確認してください。パスに空白・引用符・バックスラッシュ・制御文字を含む設定値は拒否されます。
 
 ---
 

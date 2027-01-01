@@ -83,6 +83,7 @@ jobs:
         run: |
           cargo build --release \
             -p mop-cli \
+            -p mop-plugin-helper \
             -p mop-plugin-manga \
             -p mop-plugin-video \
             -p mop-plugin-download \

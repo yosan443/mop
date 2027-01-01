@@ -205,7 +205,7 @@ sudo systemctl enable --now mop.service
 systemctl status mop.service
 ```
 
-`mop.service` は `--systemd-transient` 付きで起動し、各プラグインを専用ユーザーの transient unit (`mop-plugin-<id>.service`) として実行します。インストール時の既定ディレクトリ (manga / video / downloads / torrents) や運用手順は [docs/deployment-and-operations.md](docs/deployment-and-operations.md) を参照してください。
+`mop.service` は `--systemd-transient` 付きで起動し、各プラグインを専用ユーザーの transient unit (`mop-plugin-<id>.service`) として実行します。transient unit の起動は root の専用ヘルパー `mop-plugin-helper.service` が担当し、`mop.service` は非 root のまま厳格な polkit ルールで動作します。インストール時の既定ディレクトリ (manga / video / downloads / torrents) や運用手順は [docs/deployment-and-operations.md](docs/deployment-and-operations.md) を参照してください。
 
 ---
 

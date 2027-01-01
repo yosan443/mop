@@ -1,0 +1,41 @@
+[Unit]
+Description=mop privileged plugin helper
+Documentation=https://github.com/yosan443/mop
+After=dbus.service systemd-journald.service
+Wants=systemd-journald.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/libexec/mop/mop-plugin-helper
+Restart=on-failure
+RestartSec=2s
+
+RuntimeDirectory=mop-helper
+RuntimeDirectoryMode=0750
+UMask=0077
+
+# The helper only validates root-owned packaged plugins and starts fixed
+# transient units. It never accepts ExecStart, User, or systemd properties
+# from the unprivileged mop daemon.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

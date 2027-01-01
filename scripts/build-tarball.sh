@@ -32,6 +32,7 @@ if [ "${SKIP_BUILD:-false}" != "true" ]; then
     cd "${ROOT_DIR}"
     cargo build --release \
         -p mop-cli \
+        -p mop-plugin-helper \
         -p mop-plugin-manga \
         -p mop-plugin-video \
         -p mop-plugin-download \
@@ -49,9 +50,11 @@ mkdir -p "${STAGE_DIR}/bin" \
     "${STAGE_DIR}/plugins/mop.hello/${VERSION}/ui" \
     "${STAGE_DIR}/deploy"
 
-# Copy main binary
+# Copy main binary and privileged plugin helper
 cp "${RELEASE_BIN}/mop" "${STAGE_DIR}/bin/mop"
 chmod 0755 "${STAGE_DIR}/bin/mop"
+cp "${RELEASE_BIN}/mop-plugin-helper" "${STAGE_DIR}/bin/mop-plugin-helper"
+chmod 0755 "${STAGE_DIR}/bin/mop-plugin-helper"
 
 # Copy plugins
 cp "${RELEASE_BIN}/mop-plugin-manga" "${STAGE_DIR}/plugins/mop.manga/${VERSION}/mop-plugin-manga"
@@ -76,6 +79,7 @@ cp "${ROOT_DIR}/plugins/hello/ui/index.js" "${STAGE_DIR}/plugins/mop.hello/${VER
 
 # Copy deploy files
 cp "${ROOT_DIR}/deploy/mop.service" "${STAGE_DIR}/deploy/mop.service"
+cp "${ROOT_DIR}/deploy/mop-plugin-helper.service" "${STAGE_DIR}/deploy/mop-plugin-helper.service"
 cp "${ROOT_DIR}/deploy/50-mop.rules" "${STAGE_DIR}/deploy/50-mop.rules"
 
 # Example config
@@ -177,6 +181,9 @@ chmod 0750 /var/lib/mop/backups /var/log/mop
 echo "--> Installing binary to ${BIN_DEST}..."
 cp "${SCRIPT_DIR}/bin/mop" "${BIN_DEST}"
 chmod 0755 "${BIN_DEST}"
+mkdir -p /usr/libexec/mop
+cp "${SCRIPT_DIR}/bin/mop-plugin-helper" /usr/libexec/mop/mop-plugin-helper
+chmod 0755 /usr/libexec/mop/mop-plugin-helper
 
 # 4. Plugins
 echo "--> Installing first-party plugins to /var/lib/mop/plugins..."
@@ -238,9 +245,13 @@ if [ -d /etc/systemd/system ]; then
     # Adjust ExecStart path if installing to /usr/local/bin
     sed "s|ExecStart=/usr/bin/mop|ExecStart=${BIN_DEST}|g" "${SCRIPT_DIR}/deploy/mop.service" > /etc/systemd/system/mop.service
     chmod 0644 /etc/systemd/system/mop.service
+    cp "${SCRIPT_DIR}/deploy/mop-plugin-helper.service" /etc/systemd/system/mop-plugin-helper.service
+    chmod 0644 /etc/systemd/system/mop-plugin-helper.service
     systemctl daemon-reload
+    systemctl enable mop-plugin-helper.service
+    systemctl restart mop-plugin-helper.service
     systemctl enable mop.service
-    echo "--> mop.service enabled. Start it with: sudo systemctl start mop.service"
+    echo "--> mop.service and mop-plugin-helper.service enabled. Start mop with: sudo systemctl start mop.service"
 fi
 
 echo "=== mop installation complete! ==="
@@ -262,9 +273,13 @@ echo "=== Uninstalling mop ==="
 if [ -d /run/systemd/system ]; then
     systemctl stop mop.service 2>/dev/null || true
     systemctl disable mop.service 2>/dev/null || true
+    systemctl stop mop-plugin-helper.service 2>/dev/null || true
+    systemctl disable mop-plugin-helper.service 2>/dev/null || true
 fi
 
 rm -f /etc/systemd/system/mop.service
+rm -f /etc/systemd/system/mop-plugin-helper.service
+rm -f /usr/libexec/mop/mop-plugin-helper
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload 2>/dev/null || true
 fi
