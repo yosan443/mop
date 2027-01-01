@@ -338,8 +338,9 @@ where
 /// without awaiting, so the temporary credential switch cannot race with other
 /// request handling.
 pub fn real_user_can_write(user_name: &str, uid: u32, gid: u32, path: &Path) -> bool {
+    use nix::fcntl::{AtFlags, AT_FDCWD};
     use nix::unistd::{
-        eaccess, getegid, geteuid, getgroups, setegid, seteuid, setgroups, Gid, Uid,
+        faccessat, getegid, geteuid, getgroups, setegid, seteuid, setgroups, AccessFlags, Gid, Uid,
     };
 
     let orig_euid = geteuid();
@@ -368,7 +369,10 @@ pub fn real_user_can_write(user_name: &str, uid: u32, gid: u32, path: &Path) -> 
         .and_then(|_| setegid(target_gid))
         .and_then(|_| seteuid(Uid::from_raw(uid)));
     let allowed = if switched.is_ok() {
-        eaccess(path, nix::unistd::AccessFlags::W_OK).is_ok()
+        // glibc's eaccess() mis-evaluates ACLs on some parent directory
+        // configurations when called after seteuid(). Use faccessat() with an
+        // explicit AT_EACCESS flag so the check uses the effective credentials.
+        faccessat(AT_FDCWD, path, AccessFlags::W_OK, AtFlags::AT_EACCESS).is_ok()
     } else {
         false
     };

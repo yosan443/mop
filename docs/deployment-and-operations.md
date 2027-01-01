@@ -16,7 +16,7 @@
 - mop デーモンは **root で動作しません**。専用システムユーザー `mop` (グループ `mop`) で実行されます。
 - `systemctl` や `docker` CLI のサブプロセス実行は行わず、D-Bus (`zbus`) および Docker Engine API (`bollard`) 経由でのみ制御します。
 - 各プラグインは別プロセス・別システムユーザー (`mop-plugin-manga`, `mop-plugin-video`, `mop-plugin-download`, `mop-plugin-torrent` 等) として起動され、共有グループ `mop-ipc` (パーミッション `2770`) を介して Unix socket 通信を行います。本番の `mop.service` は `--systemd-transient` 付きで起動し、各プラグインを transient unit `mop-plugin-<id>.service` (`DynamicUser=yes`、書き込みは許可されたデータディレクトリのみ) として実行します。
-- 非 root の `mop` デーモンは systemd 255 の `StartTransientUnit` に必要な polkit 詳細を得られないため、プラグイン起動は root の専用ヘルパー `mop-plugin-helper.service` (`/usr/libexec/mop/mop-plugin-helper`) に委譲します。ヘルパーは `/run/mop-helper/plugin.sock` (`0660 root:mop`) で `mop` UID からの要求のみを受け付け、root 所有のプラグイン配置と manifest を検証して固定生成した unit のみ起動します。ExecStart や User などの systemd プロパティをクライアントから受け取りません。polkit ルールは allowlist ユニットと `mop-plugin-*` のみ許可する厳格なままです。
+- 非 root の `mop` デーモンは systemd 255 の `StartTransientUnit` に必要な polkit 詳細を得られないため、プラグイン起動は root の専用ヘルパー `mop-plugin-helper.service` (`/usr/libexec/mop/mop-plugin-helper`) に委譲します。ヘルパーは `/run/mop-helper/plugin.sock` (`0660 root:mop`) で `mop` UID からの要求のみを受け付け、root 所有のプラグイン配置と manifest を検証して固定生成した unit のみ起動します。ExecStart や User などの systemd プロパティをクライアントから受け取りません。polkit ルールは allowlist ユニットと `mop-plugin-*` のみ許可する厳格なままです。ヘルパーは `NoNewPrivileges=true` を維持しつつ、`/home` を含む既存の書き込み先を read-only マウントにせず ACL-aware な書き込み判定を行えるよう `ProtectSystem=full`, `ProtectHome=false` とし、資格情報切替のため `CAP_SETUID`/`CAP_SETGID` を明示します。
 
 ---
 

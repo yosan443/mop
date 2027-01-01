@@ -20,8 +20,12 @@ UMask=0077
 # transient units. It never accepts ExecStart, User, or systemd properties
 # from the unprivileged mop daemon.
 NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=read-only
+# The helper performs ACL-aware eaccess(W_OK) checks on administrator-
+# configured directories, which can live under /home. ProtectSystem=strict
+# and ProtectHome=read-only mount those paths read-only and make the check
+# fail even when the plugin user really can write there.
+ProtectSystem=full
+ProtectHome=false
 PrivateTmp=true
 PrivateDevices=true
 ProtectKernelTunables=true
@@ -35,7 +39,12 @@ LockPersonality=true
 MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
 CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID
-AmbientCapabilities=
+# systemd drops CAP_SETUID from the permitted/effective sets when User=root
+# is combined with NoNewPrivileges=yes. Keep the two credential-switch
+# capabilities ambient so the helper can temporarily switch to the plugin
+# user for the write check. They become ineffective while running as that
+# unprivileged user and are required to restore root afterwards.
+AmbientCapabilities=CAP_SETUID CAP_SETGID
 
 [Install]
 WantedBy=multi-user.target

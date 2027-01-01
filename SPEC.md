@@ -123,7 +123,7 @@ mop/
 - systemd `StateDirectory=mop`, `RuntimeDirectory=mop` でディレクトリを作成する。
 - ユニットの hardening: `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`。
 - `SupplementaryGroups=systemd-journal` (journal 読取用)。Docker 使用時は rootless socket 優先、不可なら `docker` グループ。
-- `mop.service` は非 root (User/Group=mop) で動作し、`--systemd-transient` 時にプラグイン起動を `mop-plugin-helper.service` へ JSON で要求する。ヘルパーは root で動作する唯一の専用コンポーネントであり、`/var/lib/mop/plugins/<id>/<version>/` の root 所有 manifest と実行ファイルを検証したうえで、固定生成した transient unit のみを起動する。ヘルパーは `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp=true`, `PrivateDevices=true`, 最小 capability で動作する。
+- `mop.service` は非 root (User/Group=mop) で動作し、`--systemd-transient` 時にプラグイン起動を `mop-plugin-helper.service` へ JSON で要求する。ヘルパーは root で動作する唯一の専用コンポーネントであり、`/var/lib/mop/plugins/<id>/<version>/` の root 所有 manifest と実行ファイルを検証したうえで、固定生成した transient unit のみを起動する。ヘルパーは `NoNewPrivileges=true`, `ProtectSystem=full`, `ProtectHome=false`, `PrivateTmp=true`, `PrivateDevices=true`, `CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID`, `AmbientCapabilities=CAP_SETUID CAP_SETGID` で動作する。`ProtectSystem=full` と `ProtectHome=false` は、`/home` を含む任意の既存書き込み先に対するプラグインユーザーの ACL-aware な書き込み判定が read-only マウントで阻害されないようにするため。書き込み判定には effective credentials を明示する `faccessat(AT_EACCESS)` を用いる。
 
 ---
 
