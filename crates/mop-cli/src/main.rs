@@ -242,20 +242,12 @@ polkit.addRule(function(action, subject) {{
         return;
     }}
 
-    // 1. Allow creating and managing transient plugin units (SPEC.md §9.1)
-    if (action.id == "org.freedesktop.systemd1.manage-unit-files") {{
-        return polkit.Result.YES;
-    }}
-
-    // 2. Allow controlling allowlisted services and mop plugin units
+    // Allow controlling only allowlisted services and mop plugin units.
     if (action.id == "org.freedesktop.systemd1.manage-units") {{
         var unit = action.lookup("unit");
         var allowedUnits = {units_json};
 
-        // Note: unit lookup may be null during some systemd StartTransientUnit transitions.
-        // If unit is specified, strictly check allowlist or mop-plugin- prefix;
-        // if unspecified, allow subject.user == "mop" as fallback.
-        if (!unit || allowedUnits.indexOf(unit) >= 0 || (unit && unit.indexOf("mop-plugin-") === 0)) {{
+        if (unit && (allowedUnits.indexOf(unit) >= 0 || unit.indexOf("mop-plugin-") === 0)) {{
             return polkit.Result.YES;
         }}
     }}
@@ -332,11 +324,13 @@ mod tests {
 
         let rules = generate_polkit_rules(&config);
 
-        assert!(rules.contains("org.freedesktop.systemd1.manage-unit-files"));
+        assert!(!rules.contains("org.freedesktop.systemd1.manage-unit-files"));
         assert!(rules.contains("org.freedesktop.systemd1.manage-units"));
         assert!(rules.contains("demo-worker.service"));
         assert!(rules.contains("demo-api.service"));
         assert!(rules.contains("mop-plugin-"));
         assert!(rules.contains("subject.user !== \"mop\""));
+        assert!(!rules.contains("!unit"));
+        assert!(rules.contains("if (unit && (allowedUnits.indexOf(unit) >= 0"));
     }
 }

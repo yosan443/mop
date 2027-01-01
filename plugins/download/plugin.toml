@@ -1,6 +1,6 @@
 id = "mop.download"
 name = "URL Downloader"
-version = "1.2.0"
+version = "1.2.1"
 api_version = "1"
 description = "Download files from HTTP/HTTPS URLs into a managed directory"
 
