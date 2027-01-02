@@ -54,6 +54,21 @@ pub struct MangaConfig {
     pub max_file_count: usize,
     pub reject_symlinks: bool,
     pub scan_on_start: bool,
+    pub series_resolver_enabled: bool,
+    pub series_search_provider: String,
+    #[serde(default)]
+    pub series_search_endpoint: Option<String>,
+    #[serde(default)]
+    pub series_search_api_key_file: Option<String>,
+    #[serde(default)]
+    pub series_llm_base_url: Option<String>,
+    pub series_llm_model: String,
+    #[serde(default)]
+    pub series_llm_api_key_file: Option<String>,
+    pub series_allow_private_networks: bool,
+    pub series_preferred_language: String,
+    pub series_min_confidence: i32,
+    pub series_timeout_secs: u64,
 }
 
 impl Default for MangaConfig {
@@ -83,8 +98,53 @@ impl Default for MangaConfig {
             max_file_count: 100_000,
             reject_symlinks: true,
             scan_on_start: true,
+            series_resolver_enabled: false,
+            series_search_provider: "auto".to_string(),
+            series_search_endpoint: None,
+            series_search_api_key_file: None,
+            series_llm_base_url: None,
+            series_llm_model: String::new(),
+            series_llm_api_key_file: None,
+            series_allow_private_networks: false,
+            series_preferred_language: "ja".to_string(),
+            series_min_confidence: 60,
+            series_timeout_secs: 20,
         }
     }
+}
+
+fn validate_endpoint_syntax(label: &str, raw: &str) -> Result<(), String> {
+    let parsed =
+        url::Url::parse(raw.trim()).map_err(|e| format!("{label} is not a valid URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!("{label} must use http or https"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!("{label} must not contain URL credentials"));
+    }
+    if parsed.host_str().is_none() {
+        return Err(format!("{label} must contain a host"));
+    }
+    Ok(())
+}
+
+fn validate_secret_path(label: &str, raw: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::path::Path::new(raw);
+    if !path.is_absolute() {
+        return Err(format!("{label} must be an absolute path"));
+    }
+    let meta =
+        std::fs::symlink_metadata(path).map_err(|e| format!("{label} cannot be read: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("{label} must be a regular file, not a symlink"));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "{label} must not be accessible by group or other users (use mode 0600)"
+        ));
+    }
+    Ok(())
 }
 
 impl MangaConfig {
@@ -184,6 +244,84 @@ impl MangaConfig {
             }
         }
 
+        if self.series_min_confidence < 0 || self.series_min_confidence > 100 {
+            return Err(format!(
+                "series_min_confidence must be between 0 and 100, got {}",
+                self.series_min_confidence
+            ));
+        }
+        if !(5..=60).contains(&self.series_timeout_secs) {
+            return Err(format!(
+                "series_timeout_secs must be between 5 and 60, got {}",
+                self.series_timeout_secs
+            ));
+        }
+        if !matches!(
+            self.series_search_provider.as_str(),
+            "auto" | "google_books" | "mangadex" | "searxng"
+        ) {
+            return Err(format!(
+                "series_search_provider must be auto, google_books, mangadex, or searxng, got {}",
+                self.series_search_provider
+            ));
+        }
+        if self.series_preferred_language.trim().is_empty()
+            || self.series_preferred_language.len() > 32
+        {
+            return Err("series_preferred_language must be a short non-empty language tag".into());
+        }
+        if self.series_resolver_enabled {
+            if self
+                .series_llm_base_url
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+                || self.series_llm_model.trim().is_empty()
+            {
+                return Err(
+                    "series_llm_base_url and series_llm_model are required when the series resolver is enabled"
+                        .into(),
+                );
+            }
+            if self.series_search_provider == "searxng"
+                && self
+                    .series_search_endpoint
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+            {
+                return Err(
+                    "series_search_endpoint is required for the searxng search provider".into(),
+                );
+            }
+            for (label, value) in [
+                (
+                    "series_search_endpoint",
+                    self.series_search_endpoint.as_deref(),
+                ),
+                ("series_llm_base_url", self.series_llm_base_url.as_deref()),
+            ] {
+                if let Some(url) = value.filter(|v| !v.trim().is_empty()) {
+                    validate_endpoint_syntax(label, url)?;
+                }
+            }
+        }
+        for (label, file) in [
+            (
+                "series_search_api_key_file",
+                self.series_search_api_key_file.as_deref(),
+            ),
+            (
+                "series_llm_api_key_file",
+                self.series_llm_api_key_file.as_deref(),
+            ),
+        ] {
+            if let Some(path) = file.filter(|v| !v.trim().is_empty()) {
+                validate_secret_path(label, path)?;
+            }
+        }
         Ok(())
     }
 
@@ -398,6 +536,98 @@ impl MangaConfig {
                     "description": "Scan watch_dirs on startup for existing files",
                     "title_ja": "起動時にスキャン",
                     "description_ja": "起動時に watch_dirs を走査して既存ファイルを処理する"
+                },
+                "series_resolver_enabled": {
+                    "type": "boolean",
+                    "default": false,
+                    "title": "Series resolver",
+                    "description": "Use configured bibliographic search and an LLM to estimate canonical series names (falls back to deterministic names)",
+                    "title_ja": "シリーズ名解決",
+                    "description_ja": "設定した検索と LLM で正式なシリーズ名を推定する（失敗時は決定的な名前へ自動フォールバック）"
+                },
+                "series_search_provider": {
+                    "type": "string",
+                    "default": "auto",
+                    "title": "Search provider",
+                    "description": "auto, google_books, mangadex, or searxng",
+                    "title_ja": "検索プロバイダ",
+                    "description_ja": "auto、google_books、mangadex、searxng のいずれか"
+                },
+                "series_search_endpoint": {
+                    "type": ["string", "null"],
+                    "default": null,
+                    "title": "Search endpoint",
+                    "description": "Optional search API base URL (required for searxng)",
+                    "title_ja": "検索エンドポイント",
+                    "description_ja": "検索 API のベース URL（SearXNG では必須）"
+                },
+                "series_search_api_key_file": {
+                    "type": ["string", "null"],
+                    "default": null,
+                    "title": "Search API key file",
+                    "description": "Optional absolute path to a mode 0600 secret file",
+                    "title_ja": "検索 API キーファイル",
+                    "description_ja": "検索 API キーを書いた権限 0600 の秘密ファイルの絶対パス"
+                },
+                "series_llm_base_url": {
+                    "type": ["string", "null"],
+                    "default": null,
+                    "title": "LLM base URL",
+                    "description": "OpenAI-compatible API base URL, local or external",
+                    "title_ja": "LLM ベース URL",
+                    "description_ja": "ローカルまたは外部の OpenAI 互換 API のベース URL"
+                },
+                "series_llm_model": {
+                    "type": "string",
+                    "default": "",
+                    "title": "LLM model",
+                    "description": "Instruction-tuned model identifier",
+                    "title_ja": "LLM モデル",
+                    "description_ja": "指示チューニング済みモデルの識別子"
+                },
+                "series_llm_api_key_file": {
+                    "type": ["string", "null"],
+                    "default": null,
+                    "title": "LLM API key file",
+                    "description": "Optional absolute path to a mode 0600 secret file",
+                    "title_ja": "LLM API キーファイル",
+                    "description_ja": "LLM API キーを書いた権限 0600 の秘密ファイルの絶対パス"
+                },
+                "series_allow_private_networks": {
+                    "type": "boolean",
+                    "default": false,
+                    "title": "Allow private networks",
+                    "description": "Allow resolver requests to private/loopback addresses (for local LLM or search services)",
+                    "title_ja": "プライベートネットワークを許可",
+                    "description_ja": "ローカル LLM / 検索サービス向けにプライベート・ループバック接続を許可する"
+                },
+                "series_preferred_language": {
+                    "type": "string",
+                    "default": "ja",
+                    "title": "Preferred language",
+                    "description": "Preferred canonical title language tag",
+                    "title_ja": "優先言語",
+                    "description_ja": "正式タイトルとして優先する言語タグ"
+                },
+                "series_min_confidence": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "default": 60,
+                    "title": "Minimum confidence",
+                    "description": "Minimum LLM confidence for accepting an estimated title",
+                    "title_ja": "最低確信度",
+                    "description_ja": "推定タイトルを採用する最低確信度 (0-100)"
+                },
+                "series_timeout_secs": {
+                    "type": "integer",
+                    "minimum": 5,
+                    "maximum": 60,
+                    "default": 20,
+                    "title": "Resolver timeout (seconds)",
+                    "description": "Total timeout budget for search and LLM resolution",
+                    "title_ja": "解決タイムアウト (秒)",
+                    "description_ja": "検索と LLM 解決に使う合計タイムアウト"
                 }
             }
         })

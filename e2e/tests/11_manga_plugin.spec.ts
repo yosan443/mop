@@ -147,7 +147,7 @@ test.describe('M5/M7: Manga Plugin Full Lifecycle, Schema-Form Settings & Watche
     const mangaCard = page.locator('#plugin-card-mop-manga');
     await expect(mangaCard).toBeVisible({ timeout: 15000 });
     await expect(mangaCard).toContainText('漫画変換');
-    await expect(mangaCard).toContainText('v1.2.5');
+    await expect(mangaCard).toContainText('v1.2.6');
 
     await waitPluginRunning(page, 'mop.manga');
     await expect(page.locator('#btn-enable-mop-manga')).toHaveCount(0);

@@ -19,6 +19,8 @@ use crate::config::MangaConfig;
 use crate::convert::{self, ConvertOptions, ConvertResult};
 use crate::doctor;
 use crate::inspect;
+use crate::migration;
+use crate::series::SeriesResolver;
 use crate::watcher::ResidentWatcher;
 
 #[derive(Clone)]
@@ -29,17 +31,20 @@ pub struct PluginState {
     pub watcher: Arc<Mutex<Option<ResidentWatcher>>>,
     pub cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     pub runtime: Arc<RuntimeStatus>,
+    pub resolver: Arc<SeriesResolver>,
 }
 
 impl PluginState {
     pub fn new(plugin_id: String, host_socket: PathBuf) -> Self {
+        let default_cfg = MangaConfig::default();
         Self {
             plugin_id,
             host_socket,
-            config: Arc::new(RwLock::new(MangaConfig::default())),
+            config: Arc::new(RwLock::new(default_cfg.clone())),
             watcher: Arc::new(Mutex::new(None)),
             cancels: Arc::new(Mutex::new(HashMap::new())),
             runtime: Arc::new(RuntimeStatus::new()),
+            resolver: Arc::new(SeriesResolver::new(&default_cfg.work_dir)),
         }
     }
 }
@@ -104,6 +109,7 @@ async fn handle_initialize(req: RpcRequest, state: &PluginState) -> RpcResponse 
         parsed_config.output_dir.display()
     );
 
+    state.resolver.configure(&parsed_config.work_dir);
     let cfg_arc = Arc::new(parsed_config);
     {
         let mut cfg_guard = state.config.write().await;
@@ -151,6 +157,14 @@ fn handle_describe(req: RpcRequest) -> RpcResponse {
                 kind: "manga.inspect".to_string(),
                 title: "Inspect Archive".to_string(),
                 description: Some("Inspect contents and structure of an archive".to_string()),
+            },
+            PluginJobInfo {
+                kind: "manga.migrate_cook".to_string(),
+                title: "Organize Cook Library".to_string(),
+                description: Some(
+                    "Move existing CBZ files into canonical series folders without overwriting"
+                        .to_string(),
+                ),
             },
         ],
         ui_meta: Some(serde_json::json!({
@@ -227,10 +241,12 @@ async fn handle_config_apply(req: RpcRequest, state: &PluginState) -> RpcRespons
         );
     }
 
+    let resolver_work_dir = cfg.work_dir.clone();
     {
         let mut guard = state.config.write().await;
         *guard = cfg;
     }
+    state.resolver.configure(&resolver_work_dir);
 
     RpcResponse::success(req.id, serde_json::json!({ "status": "ok" }))
 }
@@ -279,6 +295,9 @@ async fn handle_job_submit(req: RpcRequest, state: &PluginState) -> RpcResponse 
             }
             "manga.inspect" => {
                 run_inspect_job(state_clone, job_id_clone, job_params, cancel_token).await;
+            }
+            "manga.migrate_cook" => {
+                run_migrate_job(state_clone, job_id_clone, job_params, cancel_token).await;
             }
             other => {
                 warn!("Unknown job_type: {other}");
@@ -405,10 +424,17 @@ async fn run_convert_job(
     )
     .await;
 
-    // Run conversion
+    // Run conversion with the shared resolver/cache.
     let cancel_for_convert = Arc::clone(&cancel_token);
+    let resolver = Arc::clone(&state.resolver);
     let res = tokio::task::spawn_blocking(move || {
-        convert::convert_one_cancellable(&input, &cfg, &opts, &cancel_for_convert)
+        convert::convert_one_cancellable_with_resolver(
+            &input,
+            &cfg,
+            &opts,
+            &cancel_for_convert,
+            Some(resolver.as_ref()),
+        )
     })
     .await
     .unwrap_or_else(|e| ConvertResult {
@@ -523,9 +549,16 @@ async fn run_batch_job(
         let cfg_clone = cfg.clone();
         let file_clone = file.clone();
         let cancel_for_convert = Arc::clone(&cancel_token);
+        let resolver = Arc::clone(&state.resolver);
 
         let res = tokio::task::spawn_blocking(move || {
-            convert::convert_one_cancellable(&file_clone, &cfg_clone, &opts, &cancel_for_convert)
+            convert::convert_one_cancellable_with_resolver(
+                &file_clone,
+                &cfg_clone,
+                &opts,
+                &cancel_for_convert,
+                Some(resolver.as_ref()),
+            )
         })
         .await
         .unwrap_or_else(|e| ConvertResult {
@@ -563,6 +596,83 @@ async fn run_batch_job(
     }
 
     let _ = send_finished(&host_socket, &job_id, "completed", None).await;
+}
+
+async fn run_migrate_job(
+    state: PluginState,
+    job_id: String,
+    params: serde_json::Value,
+    cancel_token: Arc<AtomicBool>,
+) {
+    let host_socket = state.host_socket.clone();
+    let dry_run = params
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let cfg = {
+        let guard = state.config.read().await;
+        guard.clone()
+    };
+    let resolver = Arc::clone(&state.resolver);
+    let cancel = Arc::clone(&cancel_token);
+    let _ = send_progress(
+        &host_socket,
+        &job_id,
+        5,
+        if dry_run {
+            "Planning cook library migration (dry run)".to_string()
+        } else {
+            "Organizing cook library".to_string()
+        },
+    )
+    .await;
+    let result = tokio::task::spawn_blocking(move || {
+        migration::migrate_cook(&cfg, &resolver, dry_run, &cancel)
+    })
+    .await;
+    match result {
+        Ok(Ok(report)) => {
+            for item in &report.items {
+                let mut line = format!("migration action={} source={}", item.action, item.source);
+                if let Some(dest) = &item.destination {
+                    line.push_str(&format!(" destination={dest}"));
+                }
+                if let Some(reason) = &item.reason {
+                    line.push_str(&format!(" reason=\"{}\"", reason));
+                }
+                let level = match item.action {
+                    "failed" => "error",
+                    "conflict" => "warn",
+                    _ => "info",
+                };
+                let _ = send_log(&host_socket, &job_id, level, line).await;
+            }
+            let summary = report.summary_line();
+            let level = if report.failed > 0 { "warn" } else { "info" };
+            let _ = send_log(&host_socket, &job_id, level, summary).await;
+            if cancel_token.load(Ordering::SeqCst) {
+                let _ = send_log(&host_socket, &job_id, "warn", "Migration canceled by user").await;
+                let _ = send_finished(&host_socket, &job_id, "canceled", None).await;
+            } else {
+                let _ = send_progress(&host_socket, &job_id, 100, "Finished".to_string()).await;
+                let _ = send_finished(&host_socket, &job_id, "completed", None).await;
+            }
+        }
+        Ok(Err(crate::error::ConvertError::Canceled)) => {
+            let _ = send_log(&host_socket, &job_id, "warn", "Migration canceled by user").await;
+            let _ = send_finished(&host_socket, &job_id, "canceled", None).await;
+        }
+        Ok(Err(e)) => {
+            let msg = format!("Migration failed: {e}");
+            let _ = send_log(&host_socket, &job_id, "error", msg.clone()).await;
+            let _ = send_finished(&host_socket, &job_id, "failed", Some(msg)).await;
+        }
+        Err(e) => {
+            let msg = format!("Migration thread panicked: {e}");
+            let _ = send_log(&host_socket, &job_id, "error", msg.clone()).await;
+            let _ = send_finished(&host_socket, &job_id, "failed", Some(msg)).await;
+        }
+    }
 }
 
 async fn run_inspect_job(

@@ -13,6 +13,7 @@ use crate::image;
 use crate::layout::{self, VolumeUnit};
 use crate::paths;
 use crate::publish;
+use crate::series::{self, ResolveInput, SeriesResolver};
 use crate::title::{self, VolumeKey};
 
 /// Per-invocation options for a single conversion job.
@@ -79,11 +80,25 @@ pub fn convert_one(input: &Path, cfg: &MangaConfig, opts: &ConvertOptions) -> Co
 /// Convert a single archive while observing `cancel` at safe checkpoints.
 /// Cancellation discards only hidden staging files and the per-job temporary
 /// work directory; existing final media files are never deleted.
+#[cfg(test)]
 pub fn convert_one_cancellable(
     input: &Path,
     cfg: &MangaConfig,
     opts: &ConvertOptions,
     cancel: &AtomicBool,
+) -> ConvertResult {
+    convert_one_cancellable_with_resolver(input, cfg, opts, cancel, None)
+}
+
+/// Convert a single archive with an optional shared series resolver. The
+/// resolver is used for split-volume output and shares cache/singleflight with
+/// other conversions and cook migration.
+pub fn convert_one_cancellable_with_resolver(
+    input: &Path,
+    cfg: &MangaConfig,
+    opts: &ConvertOptions,
+    cancel: &AtomicBool,
+    resolver: Option<&SeriesResolver>,
 ) -> ConvertResult {
     debug!("status=started input={}", input.display());
 
@@ -100,7 +115,7 @@ pub fn convert_one_cancellable(
             }
         };
 
-    let outcome = run(input, cfg, opts, cancel);
+    let outcome = run(input, cfg, opts, cancel, resolver);
     let res = match outcome {
         Err(ConvertError::OutputExists) => result(
             "skipped",
@@ -219,6 +234,7 @@ fn run(
     cfg: &MangaConfig,
     opts: &ConvertOptions,
     cancel: &AtomicBool,
+    resolver: Option<&SeriesResolver>,
 ) -> Result<Vec<VolumeOutcome>, ConvertError> {
     if is_canceled(cancel) {
         return Err(ConvertError::Canceled);
@@ -343,8 +359,9 @@ fn run(
     }
     let units = layout::dedupe(units, cfg);
 
-    // Series name and output roots.
-    let series = resolve_series(&outer_stem, &units);
+    // Series name and output roots. Deterministic clues are always available;
+    // external resolution can refine them when enabled.
+    let series = resolve_series(&outer_stem, &root, &units, cfg, resolver);
     let series_root = if cfg.series_subdir {
         cfg.output_dir.join(&series)
     } else {
@@ -678,20 +695,42 @@ fn unpack_nested(
     unpack_nested(root, cfg, tracker, depth - 1, cancel)
 }
 
-/// Series name: outer input stem with its volume token stripped; fall back to
-/// the longest common prefix of the detected volume names; finally the raw
-/// outer stem.
-fn resolve_series(outer_stem: &str, units: &[VolumeUnit]) -> String {
-    let candidate = title::strip_volume_token(outer_stem);
-    if !candidate.trim().is_empty() {
-        return paths::sanitize_filename(&candidate);
-    }
+/// Series name: deterministic clues from ComicInfo, outer input stem, inner
+/// volume folder names, and the common prefix, optionally refined by the
+/// configured search+LLM resolver.
+fn resolve_series(
+    outer_stem: &str,
+    extracted_root: &Path,
+    units: &[VolumeUnit],
+    cfg: &MangaConfig,
+    resolver: Option<&SeriesResolver>,
+) -> String {
+    let inner_names: Vec<String> = units.iter().map(|u| u.raw_name.clone()).collect();
     let common = layout::common_series(units);
-    let candidate2 = title::strip_volume_token(&common);
-    if !candidate2.trim().is_empty() {
-        return paths::sanitize_filename(&candidate2);
+    let comic_series = comicinfo::read_from_dir(extracted_root).and_then(|ci| ci.series);
+    let mut authors = title::extract_bracket_clues(outer_stem);
+    for name in &inner_names {
+        for clue in title::extract_bracket_clues(name) {
+            if !authors.contains(&clue) {
+                authors.push(clue);
+            }
+        }
     }
-    paths::sanitize_filename(outer_stem)
+    let input: ResolveInput = series::build_input(
+        outer_stem,
+        &inner_names,
+        if common.trim().is_empty() {
+            None
+        } else {
+            Some(&common)
+        },
+        comic_series.as_deref(),
+        &authors,
+    );
+    match resolver {
+        Some(r) => r.resolve(cfg, &input),
+        None => input.deterministic(),
+    }
 }
 
 /// Legacy path: 1 input -> 1 CBZ at `output_dir/<stem>.cbz` (flat staging).
@@ -918,11 +957,7 @@ fn dry_run(
 }
 
 fn resolve_series_for_dry_run(outer_stem: &str) -> String {
-    let candidate = title::strip_volume_token(outer_stem);
-    if !candidate.trim().is_empty() {
-        return paths::sanitize_filename(&candidate);
-    }
-    paths::sanitize_filename(outer_stem)
+    series::build_input(outer_stem, &[], None, None, &[]).deterministic()
 }
 
 #[cfg(test)]

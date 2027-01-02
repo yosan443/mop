@@ -73,8 +73,11 @@ pub fn normalize_digits(s: &str) -> String {
 pub fn parse_volume(name: &str) -> VolumeKey {
     let normalized = normalize_digits(name);
 
-    // 第\d+巻 / 第\d+話
-    if let Some(rest) = normalized.strip_prefix('第') {
+    // 第\d+巻 / 第\d+話 anywhere in the name.
+    let mut search_from = 0usize;
+    while let Some(rel) = normalized[search_from..].find('第') {
+        let pos = search_from + rel;
+        let rest = &normalized[pos + '第'.len_utf8()..];
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
         if !digits.is_empty() {
             let after = &rest[digits.len()..];
@@ -83,6 +86,10 @@ pub fn parse_volume(name: &str) -> VolumeKey {
                     return VolumeKey::Number(n);
                 }
             }
+        }
+        search_from = pos + '第'.len_utf8();
+        if search_from >= normalized.len() {
+            break;
         }
     }
 
@@ -99,6 +106,26 @@ pub fn parse_volume(name: &str) -> VolumeKey {
     // Trailing number inside parentheses or after whitespace (< 500).
     if let Some(n) = trailing_number(&normalized) {
         return VolumeKey::Number(n);
+    }
+
+    // Trailing `-NN` volume suffix such as `よわよわ先生-01`.
+    let trimmed = normalized.trim_end();
+    if let Some((prefix, suffix)) = trimmed.rsplit_once('-') {
+        let suffix = suffix.trim();
+        if !suffix.is_empty()
+            && suffix.len() <= 3
+            && suffix.chars().all(|c| c.is_ascii_digit())
+            && prefix
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_ascii_digit())
+        {
+            if let Ok(n) = suffix.parse::<u32>() {
+                if n < MAX_VOLUME_NUMBER {
+                    return VolumeKey::Number(n);
+                }
+            }
+        }
     }
 
     // Extra keywords: gaiden, special edition, artbook, bonus, spin-off.
@@ -214,71 +241,243 @@ fn trailing_number(normalized: &str) -> Option<u32> {
 /// Examples: `アオのハコ 7` -> `アオのハコ`, `foo v01` -> `foo`,
 /// `foo 第1巻` -> `foo`, `foo 外伝` -> `foo`.
 pub fn strip_volume_token(name: &str) -> String {
-    let normalized = normalize_digits(name);
-    let trimmed = normalized.trim_end();
+    let mut current = normalize_digits(name).trim_end().to_string();
 
-    // 第\d+巻 / 第\d+話 at the end.
-    if let Some(pos) = trimmed.rfind('第') {
-        let rest = &trimmed[pos + '第'.len_utf8()..];
-        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if !digits.is_empty() {
-            let after = &rest[digits.len()..];
-            if after.starts_with('巻') || after.starts_with('話') {
-                return trimmed[..pos].trim_end().to_string();
+    for _ in 0..4 {
+        let before = current.clone();
+        let lower = current.to_lowercase();
+
+        // 第\d+巻 / 第\d+話 at the end.
+        if let Some(pos) = current.rfind('第') {
+            let rest = &current[pos + '第'.len_utf8()..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                let after = &rest[digits.len()..];
+                if after.starts_with('巻') || after.starts_with('話') {
+                    current = current[..pos].trim_end().to_string();
+                    continue;
+                }
             }
         }
-    }
 
-    // `vol`/`v` + number at the end.
-    let lower = normalized.to_lowercase();
-    for pat in ["volume", "vol"] {
-        if let Some(pos) = lower.rfind(pat) {
-            let after = lower[pos + pat.len()..].trim_start();
-            let after = after.strip_prefix('.').unwrap_or(after).trim_start();
-            let digits: usize = after.chars().take_while(|c| c.is_ascii_digit()).count();
-            if digits > 0 && after.chars().nth(digits).is_none() {
-                return trimmed[..pos].trim_end().to_string();
+        // `vol`/`volume` + number or range at the end.
+        let mut stripped_tail = false;
+        for pat in ["volume", "vol"] {
+            if let Some(pos) = lower.rfind(pat) {
+                let consumed = trimmed_volume_tail(&lower[pos + pat.len()..], true);
+                if consumed {
+                    current = current[..pos].trim_end().to_string();
+                    stripped_tail = true;
+                    break;
+                }
             }
         }
-    }
-    if let Some(pos) = lower.rfind('v') {
-        let after = &lower[pos + 1..];
-        let digits: usize = after.chars().take_while(|c| c.is_ascii_digit()).count();
-        if digits > 0 && after.chars().nth(digits).is_none() {
-            return trimmed[..pos].trim_end().to_string();
+        if stripped_tail {
+            continue;
         }
-    }
 
-    // Trailing number < 500.
-    if trailing_number(trimmed).is_some() {
-        let after = trimmed
-            .rsplit_once(' ')
-            .map(|(_, t)| t)
-            .or_else(|| trimmed.rsplit_once('　').map(|(_, t)| t))
-            .unwrap_or(trimmed);
-        let end = trimmed.len() - after.len();
-        return trimmed[..end].trim_end().to_string();
-    }
-
-    // 上 / 中 / 下 at the end.
-    if find_part(trimmed).is_some() {
-        for (suffix, _) in PART_SUFFIXES {
-            if let Some(rest) = trimmed.strip_suffix(suffix) {
-                return rest.trim_end().to_string();
+        // Bare `vNN` / `vNNfix` at the end.
+        if let Some(pos) = lower.rfind('v') {
+            let prev_ok = pos == 0
+                || !lower[..pos]
+                    .chars()
+                    .next_back()
+                    .map(|c| c.is_ascii_alphanumeric())
+                    .unwrap_or(false);
+            if prev_ok && trimmed_volume_tail(&lower[pos + 1..], false) {
+                current = current[..pos].trim_end().to_string();
+                continue;
             }
         }
-    }
 
-    // Extra keyword at the end.
-    for kw in EXTRA_KEYWORDS {
-        if let Some(pos) = trimmed.rfind(kw) {
-            if trimmed[pos + kw.len()..].trim().is_empty() {
-                return trimmed[..pos].trim_end().to_string();
+        // Trailing `-NN` / ` - NN` volume suffix (`よわよわ先生-01`).
+        if let Some((prefix, suffix)) = lower.rsplit_once('-') {
+            let suffix = suffix.trim();
+            if !suffix.is_empty()
+                && suffix.chars().all(|c| c.is_ascii_digit())
+                && suffix.len() <= 3
+                && prefix
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_ascii_digit())
+            {
+                current = current[..prefix.trim_end().len()].trim_end().to_string();
+                continue;
             }
+        }
+
+        // Trailing number < 500 (after whitespace or in parentheses).
+        if trailing_number(&current).is_some() {
+            let after = current
+                .rsplit_once(' ')
+                .map(|(_, t)| t)
+                .or_else(|| current.rsplit_once('　').map(|(_, t)| t))
+                .unwrap_or(&current);
+            let end = current.len() - after.len();
+            current = current[..end].trim_end().to_string();
+            continue;
+        }
+
+        // 上 / 中 / 下 at the end.
+        if find_part(&current).is_some() {
+            for (suffix, _) in PART_SUFFIXES {
+                if let Some(rest) = current.strip_suffix(suffix) {
+                    current = rest.trim_end().to_string();
+                    break;
+                }
+            }
+            if current != before {
+                continue;
+            }
+        }
+
+        // Extra keyword at the end.
+        for kw in EXTRA_KEYWORDS {
+            if let Some(pos) = current.rfind(kw) {
+                if current[pos + kw.len()..].trim().is_empty() {
+                    current = current[..pos].trim_end().to_string();
+                    break;
+                }
+            }
+        }
+        if current == before {
+            break;
         }
     }
 
-    trimmed.to_string()
+    current
+}
+
+/// Whether `rest` is a volume suffix up to the end of the string, allowing
+/// ranges (` 01-06`) and fix markers (`fix`).
+fn trimmed_volume_tail(rest: &str, allow_separator: bool) -> bool {
+    let mut s = rest;
+    if allow_separator {
+        s = s.trim_start();
+        s = s.strip_prefix('.').unwrap_or(s).trim_start();
+    }
+    let digits = s.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 || digits > 4 {
+        return false;
+    }
+    s = &s[digits..];
+    s = s.trim_start();
+    if let Some(after_dash) = s.strip_prefix('-').or_else(|| s.strip_prefix('~')) {
+        let after_dash = after_dash.trim_start();
+        let d2 = after_dash
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        if d2 == 0 || d2 > 4 {
+            return false;
+        }
+        s = &after_dash[d2..];
+    }
+    let tail = s.trim();
+    tail.is_empty()
+        || tail.eq_ignore_ascii_case("fix")
+        || tail.eq_ignore_ascii_case("fixed")
+        || tail.eq_ignore_ascii_case("end")
+}
+
+/// Clean a release-style candidate into a series-ish name for deterministic
+/// fallback and search queries. Removes archive extensions, volume tokens,
+/// known release-site prefixes, and leading author bracket groups.
+pub fn clean_series_candidate(name: &str) -> String {
+    let mut s = name.trim();
+    for ext in [".cbz", ".zip", ".rar", ".7z"] {
+        if s.to_lowercase().ends_with(ext) {
+            s = &s[..s.len() - ext.len()];
+            break;
+        }
+    }
+    let mut candidate = strip_volume_token(s);
+    // Repeatedly strip a site prefix such as `13DL.ME-` or `DLRAW.AC_`.
+    loop {
+        let lower = candidate.to_lowercase();
+        let prefix_len = ["13dl.me-", "13dl.me_", "dlraw.ac_", "dlraw.ac-"]
+            .iter()
+            .find_map(|p| lower.strip_prefix(p).map(|_| p.len()));
+        if let Some(len) = prefix_len {
+            candidate = candidate[len..].trim().to_string();
+        } else {
+            break;
+        }
+    }
+    // Leading bracket groups are commonly uploader/scanlator/author names.
+    loop {
+        let trimmed = candidate.trim_start();
+        let close = if trimmed.starts_with('[') {
+            Some(']')
+        } else if trimmed.starts_with('【') {
+            Some('】')
+        } else {
+            None
+        };
+        let Some(close) = close else { break };
+        let Some(pos) = trimmed.find(close) else {
+            break;
+        };
+        if pos > 64 {
+            break;
+        }
+        candidate = trimmed[pos + close.len_utf8()..].trim_start().to_string();
+    }
+    candidate = candidate.replace('_', " ");
+    candidate = collapse_whitespace(&candidate);
+    candidate = candidate
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—' | ':' | '：'))
+        .to_string();
+    candidate
+}
+
+fn collapse_whitespace(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut pending_space = false;
+    for c in s.chars() {
+        if c.is_whitespace() {
+            pending_space = true;
+        } else {
+            if pending_space && !out.is_empty() {
+                out.push(' ');
+            }
+            pending_space = false;
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Extract short author/clue names from leading bracket groups.
+pub fn extract_bracket_clues(name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = name.trim();
+    loop {
+        let (open, close) = if rest.starts_with('[') {
+            ('[', ']')
+        } else if rest.starts_with('【') {
+            ('【', '】')
+        } else {
+            break;
+        };
+        let _ = open;
+        let Some(pos) = rest.find(close) else { break };
+        if pos > 64 {
+            break;
+        }
+        let inner = rest[close.len_utf8()..].trim_start();
+        let group = rest[..pos].trim_start_matches(['[', '【']).trim();
+        if !group.is_empty() {
+            for part in group.split(['/', '／', ',', '、']) {
+                let part = part.trim();
+                if (1..=48).contains(&part.chars().count()) {
+                    out.push(part.to_string());
+                }
+            }
+        }
+        rest = inner;
+    }
+    out
 }
 
 /// Longest common prefix of an iterator of strings.
@@ -335,6 +534,7 @@ mod tests {
         assert_eq!(parse_volume("アオのハコ 7"), VolumeKey::Number(7));
         assert_eq!(parse_volume("アオのハコ (7)"), VolumeKey::Number(7));
         assert_eq!(parse_volume("vol2"), VolumeKey::Number(2));
+        assert_eq!(parse_volume("よわよわ先生-01"), VolumeKey::Number(1));
     }
 
     #[test]
@@ -392,6 +592,40 @@ mod tests {
         assert_eq!(strip_volume_token("Aoi no Hako"), "Aoi no Hako");
         assert_eq!(strip_volume_token("アオのハコ 上"), "アオのハコ");
         assert_eq!(strip_volume_token("アオのハコ 外伝"), "アオのハコ");
+    }
+
+    #[test]
+    fn embedded_and_ranged_volume_tokens() {
+        assert_eq!(
+            parse_volume("13DL.me_[三月] ひなこのーと 第03巻"),
+            VolumeKey::Number(3)
+        );
+        assert_eq!(
+            strip_volume_token("[Y.A×楠本弘樹] 八男って、それはないでしょう！ 第17巻"),
+            "[Y.A×楠本弘樹] 八男って、それはないでしょう！"
+        );
+        assert_eq!(
+            strip_volume_token("13DL.ME-Ore no Kouhai  vol 01-06"),
+            "13DL.ME-Ore no Kouhai"
+        );
+        assert_eq!(strip_volume_token("hinakonote v04fix"), "hinakonote");
+        assert_eq!(strip_volume_token("よわよわ先生-01"), "よわよわ先生");
+        assert_eq!(
+            clean_series_candidate("13DL.me_[三月] ひなこのーと 第03巻.cbz"),
+            "ひなこのーと"
+        );
+        assert_eq!(
+            clean_series_candidate("[Y.A×楠本弘樹] 八男って、それはないでしょう！"),
+            "八男って、それはないでしょう！"
+        );
+        assert_eq!(
+            clean_series_candidate("DLRAW.AC_Make_Heroine_Ga_Osugiru vol 01-05"),
+            "Make Heroine Ga Osugiru"
+        );
+        assert_eq!(
+            extract_bracket_clues("[Y.A×楠本弘樹] 八男って"),
+            vec!["Y.A×楠本弘樹"]
+        );
     }
 
     #[test]

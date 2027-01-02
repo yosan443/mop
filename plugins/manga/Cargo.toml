@@ -17,6 +17,8 @@ tracing-subscriber = { workspace = true }
 tempfile = { workspace = true }
 anyhow = "1.0"
 notify = "8.2"
+reqwest = { workspace = true, features = ["blocking"] }
+url = { workspace = true }
 libarchive2 = "0.2.1"
 libvips = "2.3.0"
 walkdir = "2.5"

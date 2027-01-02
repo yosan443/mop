@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 use std::env;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -17,9 +18,11 @@ mod doctor;
 mod image;
 mod inspect;
 mod layout;
+mod migration;
 mod permissions;
 mod publish;
 mod rpc;
+mod series;
 mod title;
 mod watcher;
 #[cfg(test)]

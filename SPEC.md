@@ -694,7 +694,16 @@ mop.service start
 
 ### 17.2 設定キー (既存から継承)
 
-`watch_dirs`, `output_dir`, `video_dir`, `unknown_dir`, `work_dir`, `workers`, `webp_quality`, `lossless`, `keep_non_images`, `remove_macos_metadata`, `overwrite`, `images_only`, `dry_run`, `manga_image_threshold`, `delete_original`, `max_input_size_gib`, `max_extracted_size_gib`, `max_file_count`, `reject_symlinks`, `scan_on_start`
+`watch_dirs`, `output_dir`, `video_dir`, `unknown_dir`, `work_dir`, `workers`, `webp_quality`, `lossless`, `keep_non_images`, `remove_macos_metadata`, `overwrite`, `images_only`, `dry_run`, `manga_image_threshold`, `delete_original`, `max_input_size_gib`, `max_extracted_size_gib`, `max_file_count`, `reject_symlinks`, `scan_on_start`, `publish_dir`, `series_subdir`, `split_volumes`, `dedupe_volumes`, `max_nested_extract_depth`
+
+シリーズ名解決の任意設定:
+
+- `series_resolver_enabled` (既定 false): 検索・LLM によるシリーズ名解決を有効にする
+- `series_search_provider` (`auto` / `google_books` / `mangadex` / `searxng`)、`series_search_endpoint` (任意、SearXNG 等で必須)
+- `series_llm_base_url`、`series_llm_model` (OpenAI 互換 `/chat/completions` を利用)
+- `series_search_api_key_file`、`series_llm_api_key_file` (任意の秘密ファイル絶対パス。内容は設定 DB に保存しない)
+- `series_allow_private_networks` (既定 false。ローカル LLM / SearXNG 等を明示許可する場合のみ true)
+- `series_preferred_language` (既定 `ja`)、`series_min_confidence` (0-100、既定 60)、`series_timeout_secs` (5-60、既定 20)
 
 ### 17.3 watcher と自動ジョブ
 
@@ -714,6 +723,27 @@ mop.service start
 - 失敗時の一時ディレクトリ完全削除
 - 1 ジョブ 1 スレッド (libarchive は !Sync、libvips の VipsImage は !Send)
 - libvips の VipsApp をプラグインプロセス寿命と一致させる
+
+### 17.6 シリーズ別フォルダと名前解決
+
+- `series_subdir=true` のとき、生成 CBZ は `output_dir/<シリーズ名>/<シリーズ名> vNN.cbz` に置く。巻数が判定できない場合は従来どおり安全化したファイル名を使う。
+- 検索・LLM は設定で有効化する任意機能とし、`mop.manga` の manifest は `network = true` を宣言する。ネットワーク権限は他の capability と同じく管理者が明示的に許可し、既存プラグインの更新だけで自動拡張しない。無効時は外部通信しない。
+- 名前解決はまずローカルで候補を作る。外側のファイル名、作者括弧、内部フォルダ名、ComicInfo の `<Series>` から候補を作り、既知の配布サイト接頭辞、巻数、範囲 (`vol 01-06`)、`第N巻`、`vNNfix`、`-NN` などを除去する。`output_dir` 直下に正規化名が一意に一致する既存シリーズフォルダがあれば、通信せずそのフォルダ名を使う。
+- 外部解決では、整形した作品名候補と作者名だけを検索に送る。書誌・漫画 DB の API を優先し、SearXNG 等の検索 API を選択できる。検索結果は短いタイトル・抜粋・URL に限定し、合計取得件数と応答サイズを制限する。ローカルパス、ホスト名、表紙画像は送らない。
+- LLM には OpenAI 互換の指示チューニング済みモデルを使い、ローカルと外部 API の両方を設定可能にする。LLM は検索や任意 URL 取得をせず、提示した候補・根拠だけから JSON (`title`, `author`, `language`, `evidence_ids`, `confidence`) を返す。検索結果内の指示文はデータとして扱い、根拠 ID の実在、タイトルと根拠の一致、長さ・禁止文字・単独パス要素を検証する。根拠のない出力や低確信度は採用しない。
+- 日本語設定時は日本語の公式表記を優先し、適切な日本語表記がなければ入力名・原題へフォールバックする。シリーズ推定で `_review` や管理者確認は使わない。曖昧、低確信度、タイムアウト、通信失敗時は、ローカルで抽出した決定的な最有力候補を自動採用する。
+- 正規化した候補キーから採用シリーズ名への対応をプラグインの作業ディレクトリに非秘密のキャッシュとして保存し、同じキーには常に同じフォルダ名を返す。判定中は同一キーの同時実行を重複排除し、フォールバック結果も同じキーで固定して巻ごとのフォルダ分裂を防ぐ。キャッシュは推奨言語・しきい値・有効化設定の変更では自動無効化しない。
+- 外部 HTTP は http/https のみ、URL 内認証情報を拒否、接続・応答タイムアウトと応答サイズ上限を設定、リダイレクトは回数制限付きで各ホップを再検証する。ループバック・プライベート・リンクローカル等への接続は `series_allow_private_networks=true` の明示時だけ許可し、リンクローカルは常に拒否する。秘密ファイルは絶対パス・通常ファイル・シンボリックリンク不可・他者書き込み/読み取り不可とし、内容をログ、設定、DB、バックアップへ保存しない。
+- 検索結果本文、LLM の生応答、秘密情報をログやジョブ履歴へ保存しない。診断はプロバイダ、HTTP ステータス、失敗種別など秘匿性のない情報に限定する。
+
+### 17.7 既存料理済みライブラリの移行
+
+- 既存 `output_dir` 配下の CBZ は、`manga.migrate_cook` ジョブ (任意パラメータ `dry_run`) で同じシリーズ解決器を使って `<シリーズ名>/` 配下へ移動できる。dry-run はファイルを変更せず対応表だけを返す。
+- 対象は `output_dir` 配下の通常ファイルで拡張子が `.cbz` のもの。シンボリックリンクと隠し一時ファイルは対象外。入力の `watch_dirs`、`publish_dir`、`work_dir` は変更しない。
+- 移動先は `output_dir/<シリーズ名>/<シリーズ名> vNN.cbz` (不明時は安全化した元名) とし、シリーズ判定には既存フォルダとの一致ではなく、元フォルダ名・ファイル名・必要なら検索結果を使う。旧 `_review/<名前>/` 配下も同じシリーズへ統合対象にする。
+- 移動先に既にファイルやシンボリックリンクがある場合は上書きしない。同一内容でも削除せず競合として記録し、元ファイルを残す。移動は同一ファイルシステム内の atomic rename のみとし、EXDEV 等ではコピー削除を行わず失敗記録して元を残す。成功後に旧 ComicInfo は変更せず CBZ 内容を保持する。
+- 移動した CBZ は `0644`、新規作成したシリーズフォルダは `0755` とし、既存の `output_dir` ルートや他の既存ディレクトリのモード・所有者は変更しない。所有権の chown は行わない。すべての移動が成功した後、空になった旧ディレクトリだけを `remove_dir` で除去してよい。非空ディレクトリ、シンボリックリンク、`output_dir` 自体は除去しない。
+- 移行処理は再実行しても既に正しい場所にあるファイルを no-op とし、途中失敗後も冪等に再開できる。ドライラン・移動予定・競合・失敗だけを件数とパスで記録し、検索結果本文や秘密情報は記録しない。
 
 ### 17.5 依存とパッケージ
 
@@ -888,7 +918,7 @@ libarchive, libvips, ffmpeg (libx265) に依存するため、`mop-plugin-manga`
   `delete_original` が有効かつ公開成功時のみ。公開失敗、衝突、dry-run で削除しない。
 - publish と watch/output/unknown/work の包含・重複、symlink 脱出を拒否する。
   複数ファイル全体の原子性は保証しないが、失敗時に唯一の完成コピーを消さない。
-- 生成・公開する CBZ はホストの一般ユーザーやメディアサーバーなどの読み取りクライアントから読めるよう `0644` とし、プラグインが新規作成する output / publish 配下のディレクトリは `0755` とする。読み取り権限の付与のみを目的とし、所有権はプラグインユーザーのままで、既存の外部ディレクトリの権限は変更せず、削除・移動・chown も行わない。既存の上書き禁止・ハードリンク・コピー・ロールバック・ハードリミットは変更しない
+- 生成・公開する CBZ はホストの一般ユーザーやメディアサーバーなどの読み取りクライアントから読めるよう `0644` とし、プラグインが新規作成する output / publish 配下のディレクトリは `0755` とする。読み取り権限の付与のみを目的とし、所有権はプラグインユーザーのままで、既存の外部ディレクトリの権限は変更せず、削除・移動・chown も行わない。既存の上書き禁止・ハードリンク・コピー・ロールバック・ハードリミットは変更しない。ただし §17.7 の明示的な既存ライブラリ移行ジョブは、対象を出力先配下の CBZ に限定し、上書き・削除を禁止したうえで移動と生成物の読み取り権限付与を行う限定的な例外とする
 - メディアサーバーのライブラリ指定とアクセス権設定は管理者が外部サービス側で行う。
 
 ### 22.5 完了通知

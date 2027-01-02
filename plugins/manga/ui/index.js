@@ -10,6 +10,14 @@ const PLUGIN_MESSAGES_EN = {
   '単一変換 (manga.convert)': 'Convert one (manga.convert)',
   '一括変換 (manga.batch)': 'Batch convert (manga.batch)',
   'アーカイブ検査 (manga.inspect)': 'Inspect archive (manga.inspect)',
+  'ライブラリ整理 (manga.migrate_cook)': 'Organize library (manga.migrate_cook)',
+  '既存の変換済み CBZ をシリーズごとのフォルダへ移動します。上書き・削除は行わず、競合したファイルは元の場所に残します。': 'Move existing converted CBZ files into per-series folders. Existing files are never overwritten or deleted; conflicts remain in place.',
+  '移動計画を確認 (Dry Run)': 'Preview move plan (dry run)',
+  'シリーズフォルダへ移動': 'Move into series folders',
+  'manga.migrate_cook ジョブを送信中...': 'Submitting manga.migrate_cook job...',
+  'manga.migrate_cook ジョブを送信しました': 'Submitted the manga.migrate_cook job',
+  '進捗と結果はジョブ一覧で確認できます。': 'Progress and results are available in the Jobs list.',
+  '既存の CBZ を移動します。上書きは行わず、競合ファイルは元の場所に残ります。続けますか？': 'Move existing CBZ files? Nothing is overwritten; conflicting files remain in place. Continue?',
   '診断 (doctor)': 'Diagnostics (doctor)',
   '監視・設定': 'Watcher & settings',
   '入力アーカイブパス (ZIP / CBZ / RAR / 7z / TAR / フォルダ):': 'Input archive path (ZIP / CBZ / RAR / 7z / TAR / folder):',
@@ -431,6 +439,7 @@ class MopPluginManga extends HTMLElement {
           <button class="tab-btn active" data-tab="convert" id="tab-convert">${this.tr('単一変換 (manga.convert)')}</button>
           <button class="tab-btn" data-tab="batch" id="tab-batch">${this.tr('一括変換 (manga.batch)')}</button>
           <button class="tab-btn" data-tab="inspect" id="tab-inspect">${this.tr('アーカイブ検査 (manga.inspect)')}</button>
+          <button class="tab-btn" data-tab="organize" id="tab-organize">${this.tr('ライブラリ整理 (manga.migrate_cook)')}</button>
           <button class="tab-btn" data-tab="doctor" id="tab-doctor">${this.tr('診断 (doctor)')}</button>
           <button class="tab-btn" data-tab="watcher" id="tab-watcher">${this.tr('監視・設定')}</button>
         </div>
@@ -492,7 +501,17 @@ class MopPluginManga extends HTMLElement {
           </div>
         </div>
 
-        <!-- Tab 4: doctor -->
+        <!-- Tab 4: manga.migrate_cook -->
+        <div class="tab-content" id="pane-organize">
+          <p>${this.tr('既存の変換済み CBZ をシリーズごとのフォルダへ移動します。上書き・削除は行わず、競合したファイルは元の場所に残します。')}</p>
+          <p>${this.tr('進捗と結果はジョブ一覧で確認できます。')}</p>
+          <div class="actions-row">
+            <button id="btn-migrate-dryrun" class="btn-primary">${this.tr('移動計画を確認 (Dry Run)')}</button>
+            <button id="btn-migrate-apply" class="btn-secondary">${this.tr('シリーズフォルダへ移動')}</button>
+          </div>
+        </div>
+
+        <!-- Tab 5: doctor -->
         <div class="tab-content" id="pane-doctor">
           <p>${this.tr('プラグイン環境依存ライブラリ (libarchive / libvips / ffmpeg) および設定レイアウトを診断します。')}</p>
           <div class="actions-row">
@@ -504,7 +523,7 @@ class MopPluginManga extends HTMLElement {
           </div>
         </div>
 
-        <!-- Tab 5: watcher & config -->
+        <!-- Tab 6: watcher & config -->
         <div class="tab-content" id="pane-watcher">
           <p>${this.tr('常駐ウォッチャおよびプラグインメタデータを照会します。')}</p>
           <div class="actions-row">
@@ -547,6 +566,10 @@ class MopPluginManga extends HTMLElement {
 
     // Inspect job
     this.shadowRoot.getElementById('btn-inspect-submit')?.addEventListener('click', () => this.submitInspectJob());
+
+    // Cook migration
+    this.shadowRoot.getElementById('btn-migrate-dryrun')?.addEventListener('click', () => this.submitMigrateJob(true));
+    this.shadowRoot.getElementById('btn-migrate-apply')?.addEventListener('click', () => this.submitMigrateJob(false));
 
     // Doctor
     this.shadowRoot.getElementById('btn-run-doctor')?.addEventListener('click', () => this.runDoctor());
@@ -650,6 +673,30 @@ class MopPluginManga extends HTMLElement {
       this.setOutput(this.tr('ジョブ送信完了:\n') + JSON.stringify(res, null, 2));
       if (this._context.showNotification) {
         this._context.showNotification('success', this.tr('manga.inspect ジョブを送信しました'));
+      }
+    } catch (e) {
+      this.setOutput(this.tr('ジョブ送信エラー:\n') + (e.message || String(e)));
+    }
+  }
+
+  async submitMigrateJob(dryRun) {
+    if (!this._context || !this._context.callRpc) {
+      this.setOutput(this.pick('エラー: PluginContext または callRpc が利用できません', 'Error: PluginContext or callRpc is not available'));
+      return;
+    }
+    if (!dryRun) {
+      const ok = window.confirm(this.tr('既存の CBZ を移動します。上書きは行わず、競合ファイルは元の場所に残ります。続けますか？'));
+      if (!ok) return;
+    }
+    try {
+      this.setOutput(this.tr('manga.migrate_cook ジョブを送信中...'));
+      const res = await this._context.callRpc('job.submit', {
+        job_type: 'manga.migrate_cook',
+        params: { dry_run: !!dryRun },
+      });
+      this.setOutput(this.tr('ジョブ送信完了:\n') + JSON.stringify(res, null, 2));
+      if (this._context.showNotification) {
+        this._context.showNotification('success', this.tr('manga.migrate_cook ジョブを送信しました'));
       }
     } catch (e) {
       this.setOutput(this.tr('ジョブ送信エラー:\n') + (e.message || String(e)));
